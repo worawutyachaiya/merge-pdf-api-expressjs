@@ -1,3 +1,4 @@
+import { getDocumentWorkflow, isGeneralDocument } from './DocumentWorkflow'
 import { RecordRevisionSQL, revisionSql } from '@src/_workspace/sql/merge-pdf/RecordRevisionSQL'
 import { MergePdfSQL } from '@src/_workspace/sql/merge-pdf/MergePdfSQL'
 import { getAuditEmployeeCode } from '@src/_workspace/services/merge-pdf/AuditActor'
@@ -302,7 +303,9 @@ export const MergePdfDataService = {
 
   insertJob: async (conn: PoolConnection, code: string, title: string, reference: string | null): Promise<number> => {
     const employeeCode = getAuditEmployeeCode()
-    const [result] = await conn.query<ResultSetHeader>(MergePdfSQL.insertJob(), [code, title, reference, DEFAULT_STAMP_FONT_SIZE, employeeCode, employeeCode])
+    const [result] = await conn.query<ResultSetHeader>(MergePdfSQL.insertJob(), [
+      code, title, reference, DEFAULT_STAMP_FONT_SIZE, getDocumentWorkflow(), employeeCode, employeeCode,
+    ])
     return result.insertId
   },
 
@@ -622,20 +625,21 @@ export const MergePdfDataService = {
   },
 
   finishPublication: async (conn: PoolConnection, jobId: number, publicationId: number, networkPath: string | null): Promise<void> => {
+    const completed = isGeneralDocument() || !!networkPath
     await replaceActiveRecords(
       conn,
       'MERGE_PDF_PUBLICATION',
       MergePdfSQL.whereJobPublication(),
       [jobId, publicationId],
       {
-        STATUS: networkPath ? 'PUBLISHED' : 'FAILED',
+        STATUS: completed ? 'PUBLISHED' : 'FAILED',
         NETWORK_PATH: networkPath,
-        PUBLISH_DATE: networkPath ? new Date() : null,
-        FAILURE_CODE: networkPath ? null : 'NETWORK_WRITE_FAILED',
+        PUBLISH_DATE: completed ? new Date() : null,
+        FAILURE_CODE: completed ? null : 'NETWORK_WRITE_FAILED',
       },
       getAuditEmployeeCode()
     )
-    if (networkPath) {
+    if (completed) {
       await conn.query(MergePdfSQL.retireOtherPublications(), [getAuditEmployeeCode(), jobId, publicationId])
     }
     await replaceActiveRecords(
@@ -644,9 +648,9 @@ export const MergePdfDataService = {
       MergePdfSQL.whereJob(),
       [jobId],
       {
-        STATUS: revisionSql(MergePdfSQL.completedJobStatus(), networkPath),
+        STATUS: revisionSql(MergePdfSQL.completedJobStatus(), completed ? 1 : null),
         ROW_VERSION: revisionSql(MergePdfSQL.incrementRowVersion()),
-        LAST_COMPLETE_DATE: revisionSql(MergePdfSQL.completionTimestamp(), networkPath),
+        LAST_COMPLETE_DATE: revisionSql(MergePdfSQL.completionTimestamp(), completed ? 1 : null),
       },
       getAuditEmployeeCode()
     )

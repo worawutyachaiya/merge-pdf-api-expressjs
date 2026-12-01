@@ -204,3 +204,36 @@ connection values and the PDF output path have been copied to SIT, UAT, Producti
 user's request. Environment labels/modes still correspond to their files. `MERGE_PDF_OUTPUT_DIR` is
 required; the output location is not hardcoded in the storage service. All modes currently share the same
 Merge PDF database and output folder.
+
+## General Documents
+
+The General Documents menu uses Security Center MENU_ID 797 and frontend route
+`/general-documents`. Its API uses the same route suffixes under
+`/general-documents` instead of `/merge-pdf`. Grant its search/create/update/delete
+permissions through Security Center as for Combination.
+
+Before deploying to an existing database, pause the API/scheduler and apply
+`src/_workspace/sql/merge-pdf/migrations/20261201_add_document_workflow.sql` once,
+after the existing migrations above. Fresh databases use the updated schema.sql.
+Deploy the frontend and API together. The migration marks all existing job
+revisions as COMBINATION; new general jobs use GENERAL, retained by revisions
+and restoration. Searches, dashboards, job locks and binary downloads are scoped
+to the menu's workflow.
+
+General Documents reuses the page editor, source BLOBs, output BLOBs, revision
+history, row-version checks and cancellation/restoration. Users can set the
+document name and import PDF, Excel and supported images. Import preserves page
+order, with optional file/page notes. Document types, automatic classification,
+HAWB and import-entry status are not part of this menu. Completion
+requires at least one page and a name, with no required accounting document types
+or import status 04. Save Draft retains editable sources; Save & Complete/Save
+Changes creates the downloadable merged PDF entirely in the database. The output
+publication has a timestamp and NULL NETWORK_PATH. It never allocates a monthly
+Combination number, stamps a system Index, accesses the output share or queues
+accounting email, including during cancellation/restoration. No output-directory
+configuration is required for this menu.
+
+Run `pnpm test:general-documents` for workflow isolation, database-only completion,
+PDF order/rotation, Index omission, multipart API downloads, revision saves and
+cancellation/restoration checks. Tests use an in-memory repository and real PDF
+processing; they do not connect to a database, network share or email service.

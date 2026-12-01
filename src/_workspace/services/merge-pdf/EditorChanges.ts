@@ -1,3 +1,4 @@
+import { isGeneralDocument } from './DocumentWorkflow'
 import { createHash } from 'node:crypto'
 import type { PoolConnection } from 'mysql2/promise'
 import { z } from 'zod'
@@ -24,6 +25,7 @@ const stampCoordinate = z.number().min(STAMP_COORDINATE_MIN).max(STAMP_COORDINAT
 
 export const editorChangesSchema = z
   .object({
+    title: z.string().trim().min(1).max(255).optional(),
     stampCoordinates: z.object({
       x: stampCoordinate,
       y: stampCoordinate,
@@ -61,10 +63,12 @@ export const editorChangesSchema = z
   })
   .transform((changes) => ({
     ...changes,
-    pages: changes.pages.map((page) => ({ ...page, DESCRIPTION: page.CATEGORY_ID === 10 ? page.DESCRIPTION : null })),
+    pages: changes.pages.map((page) => ({ ...page, DESCRIPTION: isGeneralDocument() || page.CATEGORY_ID === 10 ? page.DESCRIPTION : null })),
     documents: changes.documents.map((doc) => ({
       ...doc,
-      DESCRIPTION: doc.CATEGORY_ID === 10 && changes.pages.some((page) => page.DOCUMENT_ID === doc.DOCUMENT_ID && page.CATEGORY_ID === 10) ? doc.DESCRIPTION : null,
+      DESCRIPTION: isGeneralDocument() || (
+        doc.CATEGORY_ID === 10 && changes.pages.some(page => page.DOCUMENT_ID === doc.DOCUMENT_ID && page.CATEGORY_ID === 10)
+      ) ? doc.DESCRIPTION : null,
     })),
   }))
 export type EditorChanges = z.infer<typeof editorChangesSchema>
@@ -80,11 +84,25 @@ export const prepareEditorUploads = async (files: Express.Multer.File[]) =>
   )
 
 export const applyEditorChanges = async (conn: PoolConnection, jobId: number, changes: PreparedEditorChanges): Promise<void> => {
+  if (isGeneralDocument()) {
+    // Category 10 is only an internal source-storage reference. The general
+    // editor has no document types, import-entry status or classification step.
+    changes = {
+      ...changes,
+      stampCoordinates: undefined,
+      pages: changes.pages.map(page => ({
+        ...page, CATEGORY_ID: 10, CLASSIFICATION_SOURCE: 'USER', CLASSIFICATION_CONFIDENCE: null,
+      })),
+      documents: changes.documents.map(doc => ({
+        ...doc, CATEGORY_ID: 10, ENTRY_STATUS_CODE: null, ENTRY_STATUS_SOURCE: null,
+      })),
+    }
+  }
   await validatePageAnnotations(changes.pages)
-  if (changes.stampCoordinates) await repo.updateStampCoordinates(conn, jobId, changes.stampCoordinates)
+  if (!isGeneralDocument() && changes.stampCoordinates) await repo.updateStampCoordinates(conn, jobId, changes.stampCoordinates)
   const existingDocuments = await repo.getDocuments(jobId, conn)
   const originalPages = await repo.getPages(jobId, conn)
-  const enabledCategories = await repo.getEnabledCategoryIds(conn)
+  const enabledCategories = isGeneralDocument() ? new Set([10]) : await repo.getEnabledCategoryIds(conn)
   const originalCategories = new Map(originalPages.map((page) => [page.PAGE_ID, page.CATEGORY_ID]))
   if (changes.documents.some((doc) => doc.DOCUMENT_ID < 0 && !enabledCategories.has(doc.CATEGORY_ID)) ||
       changes.pages.some((page) => !enabledCategories.has(page.CATEGORY_ID) && originalCategories.get(page.PAGE_ID) !== page.CATEGORY_ID)) {
@@ -168,7 +186,9 @@ export const applyEditorChanges = async (conn: PoolConnection, jobId: number, ch
     const entryPages = changes.pages.filter((page) => page.DOCUMENT_ID === doc.DOCUMENT_ID && page.CATEGORY_ID === 1).map((page) => page.SOURCE_PAGE_NUMBER)
     const original = existingDocuments.find((item) => item.DOCUMENT_ID === doc.DOCUMENT_ID)
     const documentDescription =
-      (original?.CATEGORY_ID ?? doc.CATEGORY_ID) === 10 && changes.pages.some((page) => page.DOCUMENT_ID === doc.DOCUMENT_ID && page.CATEGORY_ID === 10) ? doc.DESCRIPTION : null
+      isGeneralDocument() || (
+        (original?.CATEGORY_ID ?? doc.CATEGORY_ID) === 10 && changes.pages.some(page => page.DOCUMENT_ID === doc.DOCUMENT_ID && page.CATEGORY_ID === 10)
+      ) ? doc.DESCRIPTION : null
     const status = entryPages.length ? doc.ENTRY_STATUS_CODE : null
     let source: string | null = status ? 'USER' : null
     if (status && doc.ENTRY_STATUS_SOURCE === 'DOCUMENT') {

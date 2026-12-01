@@ -1,3 +1,4 @@
+import { isGeneralDocument } from '@src/_workspace/services/merge-pdf/DocumentWorkflow'
 import type { NextFunction, Request, Response } from 'express'
 import { z } from 'zod'
 import { MergePdfError, MergePdfService } from '@src/_workspace/services/merge-pdf/MergePdfService'
@@ -113,26 +114,31 @@ export const MergePdfController = {
       res.status(400).json({ Status: false, Message: 'Select a file', ResultOnDb: [] })
       return
     }
+    if (isGeneralDocument()) {
+      respond(res, { categoryId: 10, source: 'UNKNOWN', confidence: null }, 'Detect document type')
+      return
+    }
     const name = typeof req.body.fileName === 'string' ? req.body.fileName : req.file.originalname
     respond(res, await detectDocumentType(name, req.file.buffer), 'Detect document type')
   },
   prepareFile: async (req: Request, res: Response) => {
     try {
       if (!req.file) throw new Error('Select a file')
-      const combined = req.body.combined === 'true'
+      const general = isGeneralDocument()
+      const combined = !general && req.body.combined === 'true'
       if (combined && !req.file.originalname.toLowerCase().endsWith('.pdf')) throw new Error('Combined file must be a PDF')
       const normalized = await normalizeFile(req.file.originalname, req.file.buffer)
-      const enabled = await MergePdfDataService.getEnabledCategoryIds()
-      const categoryId = combined ? 10 : categoryIdField.default(10).parse(req.body.categoryId)
+      const enabled = general ? new Set([10]) : await MergePdfDataService.getEnabledCategoryIds()
+      const categoryId = general || combined ? 10 : categoryIdField.default(10).parse(req.body.categoryId)
       if (!enabled.has(categoryId)) throw new Error('The selected document type is no longer enabled')
       let classifications = combined ? await classifyCombinedPdf(normalized.pdfBytes, normalized.pageCount, enabled) : null
-      if (req.body.detectExcelPages === 'true' && normalized.pageClassifications?.some(page => page.source === 'AUTO_TEXT' && enabled.has(page.categoryId))) {
+      if (!general && req.body.detectExcelPages === 'true' && normalized.pageClassifications?.some(page => page.source === 'AUTO_TEXT' && enabled.has(page.categoryId))) {
         classifications = normalized.pageClassifications.map(page =>
           enabled.has(page.categoryId) ? page : { categoryId: 10, source: 'UNKNOWN', confidence: null }
         )
       }
       const entryPages = Array.from({ length: normalized.pageCount }, (_, index) => index + 1).filter((number) => (classifications?.[number - 1].categoryId ?? categoryId) === 1)
-      const confirmed = normalized.sourceType === 'PDF' && (await detectEntryStatus04(normalized.pdfBytes, entryPages))
+      const confirmed = !general && normalized.sourceType === 'PDF' && (await detectEntryStatus04(normalized.pdfBytes, entryPages))
       const images = await renderPdfThumbnails(normalized.pdfBytes, normalized.pageCount)
       res.json({
         Status: true,
@@ -326,7 +332,7 @@ export const MergePdfController = {
   }),
   uploadDocument: safe('Upload Merge PDF document', async (req, res) => {
     if (!req.file || req.file.buffer.length === 0) throw new MergePdfError('Select a file', 400)
-    const fields = uploadFields.parse(req.body)
+    const fields = uploadFields.parse(isGeneralDocument() ? { ...req.body, categoryId: 10, entryStatusCode: undefined } : req.body)
     respond(
       res,
       await MergePdfService.addDocument(
@@ -411,7 +417,7 @@ export const MergePdfController = {
   downloadPublication: safe('Download merged PDF', async (req, res) => {
     const result = await MergePdfService.publicationPdf(id.parse(req.params.jobId), id.parse(req.params.publicationId))
     if (!result) throw new MergePdfError('Merged PDF not found', 404)
-    res.type('pdf').setHeader('Content-Disposition', `attachment; filename="${result.fileName}"`)
+    res.type('pdf').setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(result.fileName)}`)
     res.send(result.bytes)
   }),
 }

@@ -1,0 +1,12 @@
+-- Apply once to the existing database before deploying the API.
+-- Existing jobs and every historical revision remain Combination documents.
+ALTER TABLE MERGE_PDF_JOB
+  ADD COLUMN WORKFLOW VARCHAR(16) NOT NULL DEFAULT 'COMBINATION' AFTER MERGE_PDF_JOB_ID,
+  ADD KEY IX_MERGE_PDF_JOB_WORKFLOW (WORKFLOW, STATUS, UPDATE_DATE),
+  ADD CONSTRAINT CK_MERGE_PDF_JOB_WORKFLOW CHECK (WORKFLOW IN ('COMBINATION', 'GENERAL'));
+
+-- A saved PDF can live only in its database BLOB. Combination still requires
+-- a successful share write in its service before setting PUBLISHED.
+ALTER TABLE MERGE_PDF_PUBLICATION
+  DROP CHECK CK_MERGE_PDF_PUBLICATION_PATH,
+  ADD CONSTRAINT CK_MERGE_PDF_PUBLICATION_PATH CHECK (STATUS <> 'PUBLISHED' OR PUBLISH_DATE IS NOT NULL);
