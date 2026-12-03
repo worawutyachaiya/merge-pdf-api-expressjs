@@ -1,7 +1,7 @@
 import { loadPdfJs } from './PdfJs'
 
 // Require a labelled current-status field, never a bare "04" or a reference number.
-const label = '(?:(?:IMPORT |CUSTOMS )?DECLARATION STATUS|ENTRY STATUS|CUSTOMS STATUS|STATUS(?: CODE)?|สถานะ(?:ใบขน(?:สินค้า)?|เอกสาร)?)'
+const label = '(?:(?:IMPORT |EXPORT |CUSTOMS )?DECLARATION STATUS|ENTRY STATUS|CUSTOMS STATUS|STATUS(?: CODE)?|สถานะ(?:ใบขน(?:สินค้า)?|เอกสาร)?)'
 const statusField = new RegExp(`^${label}\\s*[:：=\\-]?\\s*(\\d{2})\\d*(?:\\s*\\([^()\\d]*\\)|\\s*[-–]\\s*[^:\\d]+)?$`, 'u')
 const statusLabel = new RegExp(`^${label}\\s*[:：=\\-]?\\s*$`, 'u')
 const statusPrefix = new RegExp(`^${label}(?:\\s|[:：=\\-]|$)`, 'u')

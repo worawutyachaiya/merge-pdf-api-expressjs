@@ -188,6 +188,7 @@ export const MergePdfDataService = {
       search,
       `%${search}%`,
       `%${search}%`,
+      `%${search}%`,
       status,
       status,
       titleFilter,
@@ -304,7 +305,13 @@ export const MergePdfDataService = {
   insertJob: async (conn: PoolConnection, code: string, title: string, reference: string | null): Promise<number> => {
     const employeeCode = getAuditEmployeeCode()
     const [result] = await conn.query<ResultSetHeader>(MergePdfSQL.insertJob(), [
-      code, title, reference, DEFAULT_STAMP_FONT_SIZE, getDocumentWorkflow(), employeeCode, employeeCode,
+      code,
+      title,
+      reference,
+      DEFAULT_STAMP_FONT_SIZE,
+      getDocumentWorkflow(),
+      employeeCode,
+      employeeCode,
     ])
     return result.insertId
   },
@@ -349,7 +356,10 @@ export const MergePdfDataService = {
 
   updateHawb: async (conn: PoolConnection, jobId: number, hawb: string | null): Promise<void> => {
     await replaceActiveRecords(
-      conn, 'MERGE_PDF_JOB', MergePdfSQL.whereJob(), [jobId],
+      conn,
+      'MERGE_PDF_JOB',
+      MergePdfSQL.whereJob(),
+      [jobId],
       { HAWB_OVERRIDE: hawb, ROW_VERSION: revisionSql(MergePdfSQL.incrementRowVersion()) },
       getAuditEmployeeCode()
     )
@@ -374,10 +384,7 @@ export const MergePdfDataService = {
     // operation's snapshot, leaving pages removed before cancellation untouched.
     if (job.IS_CURRENT === 0) {
       for (const table of ['MERGE_PDF_DOCUMENT', 'MERGE_PDF_PAGE', 'MERGE_PDF_PUBLICATION'] as const) {
-        const [rows] = await conn.query<RowDataPacket[]>(
-          MergePdfSQL.lockCancelledChildRevisions(table),
-          [jobId, job.UPDATE_DATE, job.UPDATE_BY]
-        )
+        const [rows] = await conn.query<RowDataPacket[]>(MergePdfSQL.lockCancelledChildRevisions(table), [jobId, job.UPDATE_DATE, job.UPDATE_BY])
         if (rows.length) {
           const replacement = RecordRevisionSQL.insertReplacement(table, rows, {}, actor)
           await conn.query(replacement.sql, replacement.params)
@@ -529,9 +536,7 @@ export const MergePdfDataService = {
       [jobId, pageId],
       {
         ROTATION_DEGREES: revisionSql(MergePdfSQL.rotatePage(), delta),
-        ...(annotations?.some(item => item.kind === 'cover')
-          ? { EDITOR_ANNOTATIONS: JSON.stringify(rotatePageCovers(annotations, delta)) }
-          : {}),
+        ...(annotations?.some((item) => item.kind === 'cover') ? { EDITOR_ANNOTATIONS: JSON.stringify(rotatePageCovers(annotations, delta)) } : {}),
       },
       getAuditEmployeeCode()
     )

@@ -6,7 +6,7 @@ const unknown = (): PageClassification => ({ categoryId: 10, source: 'UNKNOWN', 
 
 // Match document headings, not references such as "Invoice No." in another form.
 const headings: { categoryId: number; pattern: RegExp }[] = [
-  { categoryId: 1, pattern: /^(?:IMPORT (?:ENTRY|DECLARATION)|CUSTOMS IMPORT DECLARATION|ใบขนสินค้าขาเข้า(?:$|พร้อม|และ|\s))/ },
+  { categoryId: 1, pattern: /^(?:(?:IMPORT|EXPORT) (?:ENTRY|DECLARATION)|CUSTOMS (?:IMPORT|EXPORT) DECLARATION|ใบขนสินค้าขา(?:เข้า|ออก)(?:$|พร้อม|และ|\s))/ },
   { categoryId: 2, pattern: /^(?:(?:(?:COMMERCIAL|TAX|PROFORMA|PRO FORMA|CUSTOMS) )?INVOICE|.*\bINVOICE\s*#)$/ },
   { categoryId: 3, pattern: /^(?:PACKING LIST|PACKING SLIP)$/ },
   { categoryId: 4, pattern: /^(?:(?:HOUSE )?AIR WAYBILL|(?:HOUSE )?AIR WAY BILL|HAWB|AWB)$/ },
@@ -37,10 +37,7 @@ export const classifyDocumentHeadings = (lines: readonly string[], continuation?
   return matches.size === 1 ? { categoryId: [...matches][0], source: 'AUTO_TEXT', confidence: 0.95 } : unknown()
 }
 
-export const classifyCombinedPdfWithText = async (
-  bytes: Buffer,
-  pageCount?: number
-): Promise<{ pages: PageClassification[]; hasExtractableText: boolean }> => {
+export const classifyCombinedPdfWithText = async (bytes: Buffer, pageCount?: number): Promise<{ pages: PageClassification[]; hasExtractableText: boolean }> => {
   const results = Array.from({ length: pageCount ?? 0 }, unknown)
   let hasExtractableText = false
   let task: Awaited<ReturnType<typeof loadPdfJs>> | undefined
@@ -94,4 +91,4 @@ export const classifyCombinedPdfWithText = async (
 }
 
 export const classifyCombinedPdf = async (bytes: Buffer, pageCount: number, enabled: ReadonlySet<number>): Promise<PageClassification[]> =>
-  (await classifyCombinedPdfWithText(bytes, pageCount)).pages.map((page) => enabled.has(page.categoryId) ? page : unknown())
+  (await classifyCombinedPdfWithText(bytes, pageCount)).pages.map((page) => (enabled.has(page.categoryId) ? page : unknown()))

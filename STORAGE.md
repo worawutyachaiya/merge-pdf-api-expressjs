@@ -1,5 +1,40 @@
 # Merge PDF setup
 
+Export Control uses menu IDs 799 (Export Documents) and 800 (Settings Export).
+Existing databases must apply `src/_workspace/sql/merge-pdf/migrations/20261201_add_document_workflow.sql`
+and then `src/_workspace/sql/merge-pdf/migrations/20261203_add_export_control.sql` once, before deploying
+this API. Pause the API and email scheduler while applying pending migrations. Fresh databases use
+`schema.sql`, which includes Export Control. The migration adds `MERGE_PDF_EXPORT_RECORD` and scopes
+category revision identity and uniqueness by workflow; existing Import revisions remain unchanged.
+
+Export Documents (`/export-control/combination`) imports the `Export Record` sheet from an `.xlsx`
+workbook. Preview validates the whole workbook without writing drafts. Reserve drafts commits all
+valid rows in one transaction; any workbook issue prevents the import. The index is `EYY-MMNo`, using
+the shipment's Ship Date year/month and the numeric No without extra padding. For example, No 879 in
+December 2026 becomes `E26-12879`. File no., when present, must agree with the shipment year. Blank
+identity cells on continuation rows inherit the current shipment and invoice. A repeated No can start
+another invoice within that shipment. Each index + HAWB + Invoice reserves one draft; identity matching
+ignores HAWB/Invoice letter case. Source snapshots retain every column by Excel column letter, repeated
+and blank headers, display text, raw values, cached formulas, source row numbers and shared shipment data.
+
+Uploading the same identity again never creates a duplicate. Existing drafts remain unchanged by
+default; users with update permission can opt into updating their imported details. These updates use
+the revision service and preserve attached PDFs and edits. Completed and cancelled jobs are skipped.
+Cancellation retains source snapshots and their reservation, just as it retains source PDFs for restore.
+The draft's parent `INUSE` controls cancellation visibility.
+
+Export Save & Complete and Save Changes use the existing PDF editor, required document settings,
+Status 04 confirmation, stamping, revision and share-publication workflow. They preserve the imported
+index and use `index_HAWB_Invoice.pdf` as the output name in `MERGE_PDF_OUTPUT_DIR`. Unsafe filename
+characters are replaced and names longer than 180 UTF-8 bytes are shortened; those names also include
+the stable job ID to distinguish them. Export never allocates an Import sequence or queues email.
+`/export-control/settings` manages its own document types and order, without email settings.
+
+Run `npm run test:export-control` for workbook grouping, repeated-import behavior, audit/revisions,
+workflow isolation, filenames and a real PDF complete/revise/cancel/restore test in a temporary folder.
+The tests mock database calls; apply the migration and verify deployment against the target MySQL and
+server share separately.
+
 Run `src/_workspace/sql/merge-pdf/schema.sql` to create the complete `_sit_merge_pdf_worawut_2026_09_30` database,
 all Merge PDF tables, constraints, indexes and the ten document categories. It preserves existing
 tables and data and creates missing tables and seed rows. Change the database name in CREATE DATABASE

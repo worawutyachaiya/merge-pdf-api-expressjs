@@ -12,6 +12,7 @@ import { editorChangesSchema, prepareEditorUploads } from '@src/_workspace/servi
 import { AuditActorError, withAuditActor } from '@src/_workspace/services/merge-pdf/AuditActor'
 import { MergePdfDataService } from '@src/_workspace/services/merge-pdf/MergePdfDataService'
 import { availableSystemIndexFonts } from '@src/_workspace/services/merge-pdf/SystemIndexFonts'
+import { ExportRecordImportError, ExportRecordImportService } from '@src/_workspace/services/merge-pdf/ExportRecordImportService'
 import {
   id,
   version,
@@ -56,6 +57,7 @@ const readOnlyMethods = new Set([
   'Download source document',
   'Preview document category',
   'List system index fonts',
+  'Preview Export Record',
 ])
 
 const dateTimeFilter = z
@@ -84,7 +86,8 @@ const safe =
       if (readOnlyMethods.has(method)) await handler(req, res)
       else await withAuditActor(req.body?.UPDATE_BY, () => handler(req, res))
     } catch (error: unknown) {
-      const status = error instanceof MergePdfError || error instanceof AuditActorError ? error.statusCode : error instanceof z.ZodError ? 400 : 500
+      const status =
+        error instanceof MergePdfError || error instanceof AuditActorError || error instanceof ExportRecordImportError ? error.statusCode : error instanceof z.ZodError ? 400 : 500
       if (status >= 500) {
         console.error(`Merge PDF ${method} failed`, {
           message: error instanceof Error ? error.message : 'Unknown error',
@@ -93,7 +96,10 @@ const safe =
       }
       res.status(status).json({
         Status: false,
-        Message: error instanceof MergePdfError || error instanceof AuditActorError || error instanceof z.ZodError ? error.message : 'Merge PDF operation failed',
+        Message:
+          error instanceof MergePdfError || error instanceof AuditActorError || error instanceof ExportRecordImportError || error instanceof z.ZodError
+            ? error.message
+            : 'Merge PDF operation failed',
         ResultOnDb: [],
         MethodOnDb: method,
         TotalCountOnDb: 0,
@@ -102,6 +108,15 @@ const safe =
   }
 
 export const MergePdfController = {
+  previewExportRecord: safe('Preview Export Record', async (req, res) => {
+    if (!req.file) throw new ExportRecordImportError('Select an Export Record workbook')
+    respond(res, ExportRecordImportService.preview(req.file.originalname, req.file.buffer), 'Preview Export Record')
+  }),
+  importExportRecord: safe('Import Export Record', async (req, res) => {
+    if (!req.file) throw new ExportRecordImportError('Select an Export Record workbook')
+    const updateExistingDrafts = z.enum(['true', 'false']).default('false').parse(req.body.updateExistingDrafts) === 'true'
+    respond(res, await ExportRecordImportService.import(req.file.originalname, req.file.buffer, updateExistingDrafts), 'Import Export Record')
+  }),
   systemIndexFonts: safe('List system index fonts', async (_req, res) => {
     respond(res, await availableSystemIndexFonts(), 'List system index fonts')
   }),
@@ -132,10 +147,8 @@ export const MergePdfController = {
       const categoryId = general || combined ? 10 : categoryIdField.default(10).parse(req.body.categoryId)
       if (!enabled.has(categoryId)) throw new Error('The selected document type is no longer enabled')
       let classifications = combined ? await classifyCombinedPdf(normalized.pdfBytes, normalized.pageCount, enabled) : null
-      if (!general && req.body.detectExcelPages === 'true' && normalized.pageClassifications?.some(page => page.source === 'AUTO_TEXT' && enabled.has(page.categoryId))) {
-        classifications = normalized.pageClassifications.map(page =>
-          enabled.has(page.categoryId) ? page : { categoryId: 10, source: 'UNKNOWN', confidence: null }
-        )
+      if (!general && req.body.detectExcelPages === 'true' && normalized.pageClassifications?.some((page) => page.source === 'AUTO_TEXT' && enabled.has(page.categoryId))) {
+        classifications = normalized.pageClassifications.map((page) => (enabled.has(page.categoryId) ? page : { categoryId: 10, source: 'UNKNOWN', confidence: null }))
       }
       const entryPages = Array.from({ length: normalized.pageCount }, (_, index) => index + 1).filter((number) => (classifications?.[number - 1].categoryId ?? categoryId) === 1)
       const confirmed = !general && normalized.sourceType === 'PDF' && (await detectEntryStatus04(normalized.pdfBytes, entryPages))

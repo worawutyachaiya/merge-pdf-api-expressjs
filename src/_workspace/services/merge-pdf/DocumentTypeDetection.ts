@@ -16,7 +16,7 @@ export const detectDocumentFileName = (fileName: string): PageClassification => 
     .replace(/\s+/g, ' ')
     .trim()
   const patterns: [number, RegExp][] = [
-    [1, /\b(?:IMPORT ENTRY|IMPORT DECLARATION|CUSTOMS IMPORT DECLARATION)\b|ใบขน/],
+    [1, /\b(?:(?:IMPORT|EXPORT) ENTRY|(?:IMPORT|EXPORT) DECLARATION|CUSTOMS (?:IMPORT|EXPORT) DECLARATION)\b|ใบขน/],
     [2, /\b(?:INVOICE|INV)\b/],
     [3, /\b(?:PACKING\s*(?:LIST|SLIP)|PL|P L)\b/],
     [4, /\b(?:HAWB|AWB|(?:HOUSE\s*)?AIR\s*WAY\s*BILL)\b/],

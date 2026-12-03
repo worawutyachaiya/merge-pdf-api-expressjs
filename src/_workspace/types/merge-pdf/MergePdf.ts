@@ -12,7 +12,7 @@ export interface PageClassification {
 }
 
 export interface JobSummary {
-  WORKFLOW: 'COMBINATION' | 'GENERAL'
+  WORKFLOW: 'COMBINATION' | 'GENERAL' | 'EXPORT'
   JOB_ID: number
   INUSE: number
   JOB_CODE: string
@@ -24,6 +24,9 @@ export interface JobSummary {
   JOB_REFERENCE: string | null
   HAWB_OVERRIDE: string | null
   HAWB?: string | null
+  EXPORT_INDEX?: string | null
+  EXPORT_HAWB?: string | null
+  EXPORT_INVOICE?: string | null
   STATUS: 'DRAFT' | 'COMPLETING' | 'COMPLETED'
   ROW_VERSION: number
   REVISION_NO: number
@@ -46,6 +49,8 @@ export interface MergePdfDashboardSummary {
 }
 
 export interface MergePdfDashboardJob {
+  EXPORT_HAWB?: string | null
+  EXPORT_INVOICE?: string | null
   JOB_ID: number
   JOB_CODE: string
   JOB_TITLE: string
@@ -98,6 +103,7 @@ export interface PublicationSummary {
 }
 
 export interface JobDetail {
+  exportRecord?: import('./ExportRecord').ExportRecordSnapshot
   job: JobSummary
   documents: DocumentSummary[]
   pages: PageSummary[]

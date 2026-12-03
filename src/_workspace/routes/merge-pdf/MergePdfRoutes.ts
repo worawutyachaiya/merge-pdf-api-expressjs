@@ -35,6 +35,11 @@ export const createMergePdfRouter = (workflow: DocumentWorkflow = 'COMBINATION')
     })
   }
 
+  if (workflow === 'EXPORT') {
+    router.post('/export-record/preview', receiveFile, MergePdfController.previewExportRecord)
+    router.post('/export-record/import', receiveFile, MergePdfController.importExportRecord)
+  }
+
   router.post('/editor/prepare', multer({ storage: multer.memoryStorage(), limits: { files: 1, fileSize: 20 * 1024 * 1024 } }).single('file'), MergePdfController.prepareFile)
   router.get('/editor/system-fonts', MergePdfController.systemIndexFonts)
   router.post(
