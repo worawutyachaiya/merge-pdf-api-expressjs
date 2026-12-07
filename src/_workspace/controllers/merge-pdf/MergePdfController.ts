@@ -18,7 +18,7 @@ import {
   id,
   version,
   previewRotation,
-  jobFields,
+  createFields,
   editFields,
   versionFields,
   completeFields,
@@ -294,16 +294,15 @@ export const MergePdfController = {
     respond(res, await MergePdfService.dashboardStatusJobs(from, to, createdBy.trim(), updatedFrom, updatedTo, updatedBy.trim(), status), 'Load Combination status documents')
   }),
   create: safe('Create Merge PDF job', async (req, res) => {
-    const fields = jobFields.parse(req.body)
-    respond(res, await MergePdfService.create(fields.title, fields.reference, fields.month), 'Create Merge PDF job', 201)
+    const fields = createFields.parse(req.body)
+    respond(res, await MergePdfService.create(fields.title, fields.reference, fields.month, fields.jobCode), 'Create Merge PDF job', 201)
   }),
   nextCode: safe('Preview next document code', async (req, res) => {
-    const month = z
-      .string()
-      .regex(/^\d{4}-(0[1-9]|1[0-2])$/)
-      .optional()
-      .parse(req.body?.month)
-    respond(res, { code: await MergePdfService.nextCode(month) }, 'Preview next document code')
+    const { month, preferLatest } = z.object({
+      month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
+      preferLatest: z.boolean().optional(),
+    }).parse(req.body ?? {})
+    respond(res, { code: await MergePdfService.nextCode(month, preferLatest) }, 'Preview next document code')
   }),
   batchPages: safe('Update selected pages', async (req, res) => {
     const fields = batchFields.parse(req.body)

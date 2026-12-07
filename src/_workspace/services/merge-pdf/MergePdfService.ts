@@ -9,7 +9,17 @@ import type { BatchPageAction, JobDetail, JobSummary, PageClassification } from 
 
 import { extractPage, mergePages, normalizeFile, stampDocumentName, type NormalizedFile } from './PdfEngine'
 import { checkOutputDirectory, publicationDirectory, publicationSharePath, publishPdf } from './PublicationStorage'
-import { FileSequenceInactiveError, getImportPrefix, prefixForMonth, isImportCode } from './ImportFileName'
+import {
+  FileSequenceExhaustedError,
+  FileSequenceInactiveError,
+  ImportCodeExistsError,
+  MAX_IMPORT_NUMBER,
+  formatImportCode,
+  getImportPrefix,
+  prefixForMonth,
+  isImportCode,
+  parseManualImportCode,
+} from './ImportFileName'
 import { summarizeDocumentPages } from './DocumentStatus'
 import { removePublishedPdfs } from './PublicationDeletion'
 import { classifyCombinedPdf } from './CombinedPdfClassification'
@@ -267,13 +277,16 @@ export const MergePdfService = {
     })
     return detail(jobId)
   },
-  nextCode: async (month?: string): Promise<string> => {
+  nextCode: async (month?: string, preferLatest = false): Promise<string> => {
     if (isExportDocument()) throw new MergePdfError('Export indexes must be reserved from Export Record', 400)
     if (isGeneralDocument()) throw new MergePdfError('General documents do not use monthly numbering', 400)
-    const prefix = prefixForMonth(month)
-    const row = await repo.getNextImportNumber(prefix)
+    const latestPrefix = preferLatest && !month ? await repo.getLatestImportPrefix() : undefined
+    const prefix = latestPrefix ?? prefixForMonth(month)
+    const [row, latest] = await Promise.all([repo.getNextImportNumber(prefix), repo.getLastImportNumber(prefix)])
     if (row && row.INUSE !== 1) throw new MergePdfError('Monthly file numbering is inactive. Contact your administrator.', 409)
-    return prefix + String(row?.NEXT_VALUE ?? 1).padStart(2, '0')
+    const next = Math.max(row?.NEXT_VALUE ?? 1, latest + 1)
+    if (next > MAX_IMPORT_NUMBER) throw new MergePdfError(`Monthly file sequence ${prefix} is full.`, 409)
+    return formatImportCode(prefix, next)
   },
   batchPages: async (jobId: number, expectedVersion: number, pageIds: number[], action: BatchPageAction): Promise<JobDetail> => {
     if (!pageIds.length || pageIds.length > 500 || new Set(pageIds).size !== pageIds.length) throw new MergePdfError('Select distinct pages', 400)
@@ -396,15 +409,18 @@ export const MergePdfService = {
     return detail(jobId)
   },
 
-  create: async (_title: string, reference: string | null, month?: string): Promise<JobDetail> => {
+  create: async (_title: string, reference: string | null, month?: string, jobCode?: string): Promise<JobDetail> => {
     if (isExportDocument()) throw new MergePdfError('Import Export Record to reserve a draft', 400)
+    const requested = isGeneralDocument() || jobCode === undefined ? null : parseManualImportCode(jobCode)
+    if (!isGeneralDocument() && jobCode !== undefined && !requested) throw new MergePdfError('Enter a valid document number in IYY-NNNN format.', 400)
     const jobId = await MySQLExecute.withTransaction(async (conn) => {
       const id = await repo.insertJob(conn, randomUUID(), isGeneralDocument() ? _title.trim() || 'New document' : 'New document', reference)
       if (isGeneralDocument()) return id
       try {
-        await repo.assignImportCode(conn, id, prefixForMonth(month))
+        await repo.assignImportCode(conn, id, requested?.prefix ?? prefixForMonth(month), requested?.number)
       } catch (error) {
-        if (error instanceof FileSequenceInactiveError) throw new MergePdfError(error.message, 409)
+        if (error instanceof FileSequenceInactiveError || error instanceof ImportCodeExistsError || error instanceof FileSequenceExhaustedError)
+          throw new MergePdfError(error.message, 409)
         throw error
       }
       return id

@@ -5,7 +5,13 @@ import type { DocumentOrderRow } from '@src/_workspace/types/settings/Settings'
 import { RecordRevisionSQL, revisionSql } from '@src/_workspace/sql/merge-pdf/RecordRevisionSQL'
 import { MergePdfSQL } from '@src/_workspace/sql/merge-pdf/MergePdfSQL'
 import { getAuditEmployeeCode } from '@src/_workspace/services/merge-pdf/AuditActor'
-import { FileSequenceInactiveError } from '@src/_workspace/services/merge-pdf/ImportFileName'
+import {
+  FileSequenceExhaustedError,
+  FileSequenceInactiveError,
+  ImportCodeExistsError,
+  MAX_IMPORT_NUMBER,
+  formatImportCode,
+} from '@src/_workspace/services/merge-pdf/ImportFileName'
 import { rotatePageCovers } from './PageAnnotations'
 import { DEFAULT_STAMP_FONT_SIZE, type StampCoordinates } from './StampCoordinates'
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise'
@@ -99,6 +105,18 @@ export const MergePdfDataService = {
   getNextImportNumber: async (prefix: string) => {
     const [row] = await MySQLExecute.queryParams<FileSequenceRow[]>(MergePdfSQL.getNextImportNumber(), [prefix])
     return row
+  },
+  getLatestImportPrefix: async (): Promise<string | undefined> => {
+    const [row] = await MySQLExecute.queryParams<(RowDataPacket & { PREFIX: string })[]>(MergePdfSQL.getLatestImportPrefix())
+    return row?.PREFIX
+  },
+
+  getLastImportNumber: async (prefix: string, conn?: PoolConnection): Promise<number> => {
+    type CodeRow = RowDataPacket & { JOB_CODE: string }
+    const sql = MergePdfSQL.lastImportNumber(!!conn)
+    const params = [`${prefix}%`]
+    const [row] = conn ? (await conn.query<CodeRow[]>(sql, params))[0] : await MySQLExecute.queryParams<CodeRow[]>(sql, params)
+    return row ? Number(row.JOB_CODE.slice(6)) : 0
   },
   getDocumentStatuses: async (jobIds: readonly number[]): Promise<Map<number, DocumentStatusSummary>> => {
     const summaries = new Map<number, DocumentStatusSummary>()
@@ -296,22 +314,27 @@ export const MergePdfDataService = {
     return rows[0]
   },
 
-  assignImportCode: async (conn: PoolConnection, jobId: number, prefix: string): Promise<string> => {
+  assignImportCode: async (conn: PoolConnection, jobId: number, prefix: string, requestedNumber?: number): Promise<string> => {
     const employeeCode = getAuditEmployeeCode()
     // A duplicate leaves the first revision unchanged and takes an exclusive allocation lock.
     // INSERT IGNORE would take shared locks and deadlock concurrent allocations.
     await conn.query(MergePdfSQL.ensureFileSequence(), [prefix, employeeCode, employeeCode])
     const [rows] = await conn.query<FileSequenceRow[]>(MergePdfSQL.lockFileSequence(), [prefix])
     if (rows[0].INUSE !== 1) throw new FileSequenceInactiveError(`Monthly file sequence ${prefix} is inactive. Contact your administrator.`)
-    const code = `${prefix}${String(rows[0].NEXT_VALUE).padStart(2, '0')}`
-    await replaceActiveRecords(
-      conn,
-      'MERGE_PDF_FILE_SEQUENCE',
-      MergePdfSQL.whereFileSequence(),
-      [prefix],
-      { NEXT_VALUE: revisionSql(MergePdfSQL.incrementSequence()) },
-      employeeCode
-    )
+    const latest = await MergePdfDataService.getLastImportNumber(prefix, conn)
+    const next = Math.max(rows[0].NEXT_VALUE, latest + 1)
+    const number = requestedNumber ?? next
+    if (number > MAX_IMPORT_NUMBER) throw new FileSequenceExhaustedError(`Monthly file sequence ${prefix} is full.`)
+    const code = formatImportCode(prefix, number)
+    if (requestedNumber !== undefined) {
+      const [existing] = await conn.query<RowDataPacket[]>(MergePdfSQL.existingImportCode(), [code])
+      if (existing.length) throw new ImportCodeExistsError(`Document number ${code} has already been used.`)
+    }
+    const nextValue = Math.max(next, number + 1)
+    if (nextValue !== rows[0].NEXT_VALUE) {
+      await replaceActiveRecords(conn, 'MERGE_PDF_FILE_SEQUENCE', MergePdfSQL.whereFileSequence(), [prefix],
+        { NEXT_VALUE: nextValue }, employeeCode)
+    }
     await replaceActiveRecords(conn, 'MERGE_PDF_JOB', MergePdfSQL.whereJob(), [jobId], { MERGE_PDF_JOB_CODE: code, MERGE_PDF_JOB_TITLE: code }, employeeCode)
     return code
   },

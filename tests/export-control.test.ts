@@ -128,6 +128,8 @@ test('export cannot accidentally allocate an import index or edit the imported i
   await withDocumentWorkflow('EXPORT', async () => {
     await assert.rejects(MergePdfService.create('', null), /Import Export Record/)
     await assert.rejects(MergePdfService.nextCode(), /reserved from Export Record/)
+    await assert.rejects(MergePdfService.nextCode(undefined, true), /reserved from Export Record/)
+    await assert.rejects(MergePdfService.create('', null, '2026-12', 'I26-1201'), /Import Export Record/)
     await assert.rejects(MergePdfService.updateHawb(1, 1, 'changed'), /imported Export Record identity/)
   })
 })

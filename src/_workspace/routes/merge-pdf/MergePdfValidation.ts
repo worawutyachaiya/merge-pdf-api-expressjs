@@ -14,6 +14,7 @@ export const jobFields = z.object({
 })
 
 export const editFields = jobFields.extend({ rowVersion: version })
+export const createFields = jobFields.extend({ jobCode: z.string().trim().max(16).optional() })
 
 export const versionFields = z.object({ rowVersion: version })
 export const hawbFields = versionFields.extend({ hawb: z.string().max(1000).nullable() })
