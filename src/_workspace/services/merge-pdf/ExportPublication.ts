@@ -16,6 +16,6 @@ export const exportPdfFileName = (job: JobSummary): string => {
     shortened += character
   }
   // Sanitized/truncated names retain a stable discriminator instead of silently
-  // overwriting another invoice whose original characters were different.
+  // overwriting another document set whose original characters were different.
   return `${shortened}${shortened !== raw ? `__${job.JOB_ID}` : ''}.pdf`
 }

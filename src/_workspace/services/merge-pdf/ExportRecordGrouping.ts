@@ -1,8 +1,52 @@
 import * as XLSX from 'xlsx'
-import type { ExportRecordCell, ExportRecordGroup, ExportRecordIssue, ExportRecordReservation, ExportRecordWorkbook } from '@src/_workspace/types/merge-pdf/ExportRecord'
+import type {
+  ExportRecordCell, ExportRecordGroup, ExportRecordInvoice, ExportRecordIssue, ExportRecordReservation, ExportRecordWorkbook,
+} from '@src/_workspace/types/merge-pdf/ExportRecord'
 
 const text = (cell: ExportRecordCell | null | undefined): string => (cell && cell.type !== 'e' && cell.value !== null ? String(cell.value).trim() : '')
 const header = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '')
+
+const parseDate = (cell: ExportRecordCell | null | undefined, date1904?: boolean): string | null => {
+  const serial = cell?.type === 'n' && typeof cell.value === 'number' ? cell.value : null
+  const date = serial !== null ? XLSX.SSF.parse_date_code(serial, { date1904 }) : null
+  const iso = serial === null ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(text(cell)) : null
+  const year = date?.y ?? (iso ? Number(iso[1]) : 0)
+  const month = date?.m ?? (iso ? Number(iso[2]) : 0)
+  const day = date?.d ?? (iso ? Number(iso[3]) : 0)
+  if (year < 2000 || year > 2099 || month < 1 || month > 12 || day < 1 || day > new Date(Date.UTC(year, month, 0)).getUTCDate()) return null
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+}
+
+const invoiceDateColumn = (workbook: ExportRecordWorkbook) =>
+  workbook.columns.findIndex((column) => column.headers.some((name) => header(name) === 'invdate'))
+
+export const exportRecordInvoiceDate = (workbook: ExportRecordWorkbook): string | null => {
+  const column = invoiceDateColumn(workbook)
+  const row = workbook.rows.find((row) => text(row.cells[column]) !== '')
+  return parseDate(row?.cells[column], workbook.date1904)
+}
+
+export const exportRecordInvoices = (workbook: ExportRecordWorkbook): ExportRecordInvoice[] => {
+  const invoices = new Map<string, ExportRecordInvoice>()
+  const dateColumn = invoiceDateColumn(workbook)
+  let currentInvoice = ''
+  for (const row of workbook.rows) {
+    const rawInvoice = text(row.cells[workbook.identityColumns.invoice])
+    if (rawInvoice) currentInvoice = rawInvoice
+    if (!currentInvoice) continue
+    const key = currentInvoice.toUpperCase()
+    const entry = invoices.get(key) ?? { number: currentInvoice, date: null, firstRow: row.rowNumber, rowCount: 0 }
+    entry.date ??= parseDate(row.cells[dateColumn], workbook.date1904)
+    entry.rowCount++
+    invoices.set(key, entry)
+  }
+  return [...invoices.values()]
+}
+
+export const formatExportIndex = (year: string, number: string) => `E${year.slice(-2)}-${number.padStart(4, '0')}`
+
+export const exportRecordKey = (record: { index: string; hawb: string }) =>
+  JSON.stringify([record.index, record.hawb.trim().toUpperCase()])
 
 export const groupExportRecord = (workbook: ExportRecordWorkbook) => {
   const groups = new Map<string, ExportRecordGroup>()
@@ -38,7 +82,9 @@ export const groupExportRecord = (workbook: ExportRecordWorkbook) => {
       }
     }
     if (rawHawb) {
-      if (rawHawb.toUpperCase() !== hawb.toUpperCase()) invoice = ''
+      if (rawHawb.toUpperCase() !== hawb.toUpperCase()) {
+        invoice = ''
+      }
       hawb = rawHawb
     }
     if (rawInvoice) invoice = rawInvoice
@@ -50,37 +96,77 @@ export const groupExportRecord = (workbook: ExportRecordWorkbook) => {
       issues.push({ rowNumber: row.rowNumber, message: 'HAWB and Invoice no. must be at most 255 characters' })
       continue
     }
-    const key = JSON.stringify([number, hawb.toUpperCase(), invoice.toUpperCase()])
-    const group = groups.get(key) ?? { number, hawb, invoice, shipmentRow, rows: [] }
+    const key = JSON.stringify([number, hawb.toUpperCase()])
+    const group = groups.get(key) ?? { number, hawb, shipmentRow, rows: [] }
     group.rows.push(row)
     groups.set(key, group)
   }
   return { groups: [...groups.values()], issues }
 }
 
-export const isExportIndex = (value: string) => /^E\d{2}-(0[1-9]|1[0-2])\d+$/.test(value)
+// Keep previously reserved monthly indexes valid for existing PDFs and publications.
+export const isExportIndex = (value: string) => /^E\d{2}-(?:\d{4,}|(?:0[1-9]|1[0-2])\d+)$/.test(value)
 
 export const reserveExportRecord = (workbook: ExportRecordWorkbook) => {
   const { groups, issues } = groupExportRecord(workbook)
-  const shipColumn = workbook.columns.findIndex((column) => column.headers.some((name) => header(name) === 'shipdate'))
-  const yearColumn = workbook.columns.findIndex((column) => column.headers.some((name) => header(name) === 'fileno'))
   const reservations: ExportRecordReservation[] = []
   for (const group of groups) {
-    const cell = group.shipmentRow.cells[shipColumn]
-    const serial = cell?.type === 'n' && typeof cell.value === 'number' ? cell.value : null
-    const date = serial !== null ? XLSX.SSF.parse_date_code(serial, { date1904: workbook.date1904 }) : null
-    // Accept unambiguous ISO dates from user-authored workbooks too.
-    const iso = serial === null ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(text(cell)) : null
-    const year = date?.y ?? (iso ? Number(iso[1]) : 0)
-    const month = date?.m ?? (iso ? Number(iso[2]) : 0)
-    const day = date?.d ?? (iso ? Number(iso[3]) : 0)
-    const validDate = year >= 2000 && year <= 2099 && month >= 1 && month <= 12 && day >= 1 && day <= new Date(Date.UTC(year, month, 0)).getUTCDate()
-    const fileYear = text(group.shipmentRow.cells[yearColumn])
-    if (!validDate || (fileYear && Number(fileYear) !== year && Number(fileYear) !== year % 100)) {
-      issues.push({ rowNumber: group.shipmentRow.rowNumber, message: 'Ship Date must be a valid date and agree with File no. year' })
+    const data = { ...workbook, shipmentRow: group.shipmentRow, rows: group.rows }
+    const dateColumn = invoiceDateColumn(workbook)
+    const dateRows = group.rows.filter((row) => text(row.cells[dateColumn]) !== '')
+    const invalidDates = dateRows.filter((row) => !parseDate(row.cells[dateColumn], workbook.date1904))
+    if (invalidDates.length) {
+      for (const row of invalidDates) issues.push({
+        rowNumber: row.rowNumber,
+        message: 'Inv Date must be a valid date',
+        number: group.number,
+        hawb: group.hawb,
+        summary: 'Invalid Inv Date',
+        details: [{ label: row.cells[dateColumn]?.text ?? '', rows: [row.rowNumber] }],
+      })
       continue
     }
-    const index = `E${String(year % 100).padStart(2, '0')}-${String(month).padStart(2, '0')}${group.number}`
+    const invoices = exportRecordInvoices(data)
+    const missingDates = invoices.filter((entry) => !entry.date)
+    if (missingDates.length) {
+      for (const entry of missingDates) issues.push({
+        rowNumber: entry.firstRow,
+        message: `Inv Date is missing for invoice ${entry.number} in No. ${group.number} / ${group.hawb}. All invoices in the set must have the same date.`,
+        number: group.number,
+        hawb: group.hawb,
+        summary: 'Missing Inv Date',
+        details: [{ label: entry.number, rows: [entry.firstRow] }],
+      })
+      continue
+    }
+    const invoiceDate = exportRecordInvoiceDate(data)
+    if (!invoiceDate) {
+      issues.push({ rowNumber: group.rows[0].rowNumber, message: 'At least one Inv Date is required for this No. and HAWB' })
+      continue
+    }
+    const dates = new Map<string, number[]>()
+    for (const row of dateRows) {
+      const value = parseDate(row.cells[dateColumn], workbook.date1904)!
+      dates.set(value, [...(dates.get(value) ?? []), row.rowNumber])
+    }
+    if (dates.size > 1) {
+      const details = [...dates].map(([date, rows]) => `${date} (rows ${rows.join(', ')})`).join('; ')
+      issues.push({
+        rowNumber: group.rows[0].rowNumber,
+        message: `Inv Date values differ in No. ${group.number} / ${group.hawb}: ${details}. All invoices in the set must have the same date.`,
+        number: group.number,
+        hawb: group.hawb,
+        summary: 'Inv Date differs',
+        details: [...dates].map(([label, rows]) => ({ label, rows })),
+      })
+      continue
+    }
+    const invoice = invoices.map((entry) => entry.number).join(', ')
+    if (Buffer.byteLength(invoice, 'utf8') > 65535) {
+      issues.push({ rowNumber: group.rows[0].rowNumber, message: 'The invoice list exceeds 65,535 bytes' })
+      continue
+    }
+    const index = formatExportIndex(invoiceDate.slice(0, 4), group.number)
     if (index.length > 32) {
       issues.push({ rowNumber: group.shipmentRow.rowNumber, message: 'The reserved index is too long' })
       continue
@@ -88,10 +174,11 @@ export const reserveExportRecord = (workbook: ExportRecordWorkbook) => {
     reservations.push({
       index,
       number: group.number,
-      shipDate: `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
+      invoiceDate,
       hawb: group.hawb,
-      invoice: group.invoice,
-      data: { ...workbook, shipmentRow: group.shipmentRow, rows: group.rows },
+      invoice,
+      invoices,
+      data,
     })
   }
   return { reservations, issues }

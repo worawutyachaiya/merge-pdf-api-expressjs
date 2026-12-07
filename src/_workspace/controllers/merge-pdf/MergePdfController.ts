@@ -111,7 +111,7 @@ const safe =
 export const MergePdfController = {
   previewExportRecord: safe('Preview Export Record', async (req, res) => {
     if (!req.file) throw new ExportRecordImportError('Select an Export Record workbook')
-    respond(res, ExportRecordImportService.preview(req.file.originalname, req.file.buffer), 'Preview Export Record')
+    respond(res, await ExportRecordImportService.preview(req.file.originalname, req.file.buffer), 'Preview Export Record')
   }),
   importExportRecord: safe('Import Export Record', async (req, res) => {
     if (!req.file) throw new ExportRecordImportError('Select an Export Record workbook')
