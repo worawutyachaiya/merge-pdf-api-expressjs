@@ -5,6 +5,7 @@
   "main": "index.js",
   "scripts": {
     "test:export-control": "tsx --test tests/export-control.test.ts",
+    "test:export-documents": "tsx --test tests/export-document-detection.test.ts",
     "test:general-documents": "tsx --test tests/general-documents.test.ts",
     "dev": "cross-env NODE_ENV=development tsx watch src/index.ts",
     "dev:prod": "cross-env NODE_ENV=production tsx watch src/index.ts",

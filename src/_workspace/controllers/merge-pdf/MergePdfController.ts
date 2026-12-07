@@ -13,6 +13,7 @@ import { AuditActorError, withAuditActor } from '@src/_workspace/services/merge-
 import { MergePdfDataService } from '@src/_workspace/services/merge-pdf/MergePdfDataService'
 import { availableSystemIndexFonts } from '@src/_workspace/services/merge-pdf/SystemIndexFonts'
 import { ExportRecordImportError, ExportRecordImportService } from '@src/_workspace/services/merge-pdf/ExportRecordImportService'
+import { mapDetectedCategory } from '@src/_workspace/services/merge-pdf/ExportDocumentTypes'
 import {
   id,
   version,
@@ -146,9 +147,11 @@ export const MergePdfController = {
       const enabled = general ? new Set([10]) : await MergePdfDataService.getEnabledCategoryIds()
       const categoryId = general || combined ? 10 : categoryIdField.default(10).parse(req.body.categoryId)
       if (!enabled.has(categoryId)) throw new Error('The selected document type is no longer enabled')
-      let classifications = combined ? await classifyCombinedPdf(normalized.pdfBytes, normalized.pageCount, enabled) : null
-      if (!general && req.body.detectExcelPages === 'true' && normalized.pageClassifications?.some((page) => page.source === 'AUTO_TEXT' && enabled.has(page.categoryId))) {
-        classifications = normalized.pageClassifications.map((page) => (enabled.has(page.categoryId) ? page : { categoryId: 10, source: 'UNKNOWN', confidence: null }))
+      let classifications = combined ? await classifyCombinedPdf(normalized.pdfBytes, normalized.pageCount, enabled, req.file.originalname) : null
+      const ids = !general && req.body.detectExcelPages === 'true' ? await MergePdfDataService.getDetectionCategoryMap() : undefined
+      const excelPages = normalized.pageClassifications?.map((page) => mapDetectedCategory(page, ids))
+      if (!general && req.body.detectExcelPages === 'true' && excelPages?.some((page) => page.source === 'AUTO_TEXT' && enabled.has(page.categoryId))) {
+        classifications = excelPages.map((page) => (enabled.has(page.categoryId) ? page : { categoryId: 10, source: 'UNKNOWN', confidence: null }))
       }
       const entryPages = Array.from({ length: normalized.pageCount }, (_, index) => index + 1).filter((number) => (classifications?.[number - 1].categoryId ?? categoryId) === 1)
       const confirmed = !general && normalized.sourceType === 'PDF' && (await detectEntryStatus04(normalized.pdfBytes, entryPages))

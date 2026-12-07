@@ -1,10 +1,14 @@
 import * as XLSX from 'xlsx'
 import type { PageClassification } from '@src/_workspace/types/merge-pdf/MergePdf'
 import { classifyCombinedPdfWithText, classifyDocumentHeadings } from './CombinedPdfClassification'
+import { isExportDocument } from './DocumentWorkflow'
+import { detectExportFileName, mapDetectedCategory } from './ExportDocumentTypes'
+import { MergePdfDataService } from './MergePdfDataService'
 
 const other = (): PageClassification => ({ categoryId: 10, source: 'UNKNOWN', confidence: null })
 
 export const detectDocumentFileName = (fileName: string): PageClassification => {
+  if (isExportDocument()) return detectExportFileName(fileName)
   const name = fileName
     .split(/[\\/]/)
     .pop()!
@@ -32,10 +36,11 @@ export const detectDocumentFileName = (fileName: string): PageClassification => 
 }
 
 export const detectDocumentType = async (fileName: string, bytes: Buffer): Promise<PageClassification> => {
-  const named = detectDocumentFileName(fileName)
+  const ids = await MergePdfDataService.getDetectionCategoryMap()
+  const named = mapDetectedCategory(detectDocumentFileName(fileName), ids)
   try {
     if (/\.pdf$/i.test(fileName)) {
-      const classified = await classifyCombinedPdfWithText(bytes)
+      const classified = await classifyCombinedPdfWithText(bytes, undefined, ids)
       const types = new Set(classified.pages.filter((page) => page.source === 'AUTO_TEXT').map((page) => page.categoryId))
       if (types.size === 1) return { categoryId: [...types][0], source: 'AUTO_TEXT', confidence: 0.95 }
       if (types.size > 1 || classified.hasExtractableText) return other()
@@ -48,7 +53,7 @@ export const detectDocumentType = async (fileName: string, bytes: Buffer): Promi
         const rows = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[name], { header: 1, blankrows: false })
         return [name, ...rows.flatMap((row) => [row.map(String).join(' '), ...(row.filter((value) => typeof value === 'string') as string[])])]
       })
-      return classifyDocumentHeadings(lines)
+      return mapDetectedCategory(classifyDocumentHeadings(lines), ids)
     }
   } catch {
     // Scans, ambiguous headings and unreadable content need a manual choice, never Import entry by default.

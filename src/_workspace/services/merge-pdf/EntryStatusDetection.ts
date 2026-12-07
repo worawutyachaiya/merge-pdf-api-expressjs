@@ -1,4 +1,5 @@
 import { loadPdfJs } from './PdfJs'
+import { isExportDocument } from './DocumentWorkflow'
 
 // Require a labelled current-status field, never a bare "04" or a reference number.
 const label = '(?:(?:IMPORT |EXPORT |CUSTOMS )?DECLARATION STATUS|ENTRY STATUS|CUSTOMS STATUS|STATUS(?: CODE)?|สถานะ(?:ใบขน(?:สินค้า)?|เอกสาร)?)'
@@ -20,7 +21,9 @@ export const hasConfirmedStatus04 = (lines: readonly string[]): boolean => {
     .filter(Boolean)
   const statuses = new Set<string>()
   for (let index = 0; index < normalized.length; index++) {
-    const line = normalized[index]
+    // The Export sample places a totals-column caption on the same visual line
+    // as its labelled current status. Strip that exact caption, not arbitrary text.
+    const line = isExportDocument() ? normalized[index].replace(/^(STATUS\s*[:：=\-]?\s*\d{2,})\s+รวม\/ยกไป$/, '$1') : normalized[index]
     const match = statusField.exec(line)
     if (match) statuses.add(match[1])
     else if (statusLabel.test(line)) {

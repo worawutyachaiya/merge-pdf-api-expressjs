@@ -534,7 +534,7 @@ export const MergePdfService = {
       const message = error instanceof Error ? error.message : 'Invalid document'
       throw new MergePdfError(message, message.startsWith('Excel conversion is unavailable') ? 503 : 400)
     }
-    const classifications = isGeneralDocument() ? undefined : await classifyCombinedPdf(normalized.pdfBytes, normalized.pageCount, await repo.getEnabledCategoryIds())
+    const classifications = isGeneralDocument() ? undefined : await classifyCombinedPdf(normalized.pdfBytes, normalized.pageCount, await repo.getEnabledCategoryIds(), fileName)
     return persistDocument(jobId, expectedVersion, 10, null, fileName, bytes, normalized, classifications, description)
   },
 

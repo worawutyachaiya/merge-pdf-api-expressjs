@@ -1,6 +1,9 @@
 import type { PageClassification } from '@src/_workspace/types/merge-pdf/MergePdf'
 
 import { loadPdfJs } from './PdfJs'
+import { isExportDocument } from './DocumentWorkflow'
+import { detectExportFileName, mapDetectedCategory } from './ExportDocumentTypes'
+import { MergePdfDataService } from './MergePdfDataService'
 
 const unknown = (): PageClassification => ({ categoryId: 10, source: 'UNKNOWN', confidence: null })
 
@@ -18,6 +21,19 @@ const headings: { categoryId: number; pattern: RegExp }[] = [
   { categoryId: 9, pattern: /^DELIVERY NOTE$/ },
 ]
 
+const exportHeadings: typeof headings = [
+  { categoryId: 1, pattern: /^(?:EXPORT (?:ENTRY|DECLARATION)|CUSTOMS EXPORT DECLARATION|ใบขนสินค้าขาออก(?:$|พร้อม|และ|\s))/ },
+  { categoryId: 1, pattern: /^(?:สำหรับผู้ส่งของออก\s+)?บันทึกการตรวจสอบพิธีการ(?:$|\s)/ },
+  { categoryId: 2, pattern: /^(?:(?:(?:COMMERCIAL|TAX|PROFORMA|PRO FORMA|CUSTOMS) )?INVOICE|.*\bINVOICE\s*#|PACKING (?:LIST|SLIP)|INVOICE\s*(?:&|AND)\s*PACKING(?: LIST)?)$/ },
+  { categoryId: 4, pattern: /^(?:(?:HOUSE )?AIR WAYBILL|(?:HOUSE )?AIR WAY BILL|HAWB|AWB)$/ },
+  { categoryId: 12, pattern: /^(?:PURCHASE ORDER|PURCHASEORDER|P\.?\s*O\.?)$/ },
+  { categoryId: 13, pattern: /^(?:MACHINE EXPORT REQUEST(?: SHEET| FORM)?(?:\s*\(MER\))?|MER)$/ },
+  {
+    categoryId: 10,
+    pattern: /^(?:OTHER(?:\s*\(.*\))?|MSDS|MATERIAL SAFETY DATA SHEET|SAFETY DATA SHEET|NON DGR|(?:DECLARATION (?:FOR|OF) )?NON DANGEROUS(?: GOODS)?(?: DECLARATION)?)$/,
+  },
+].map((heading) => ({ ...heading, pattern: new RegExp(heading.pattern.source.normalize('NFKC'), heading.pattern.flags) }))
+
 export const classifyDocumentHeadings = (lines: readonly string[], continuation?: PageClassification): PageClassification => {
   const matches = new Set<number>()
   for (const line of lines) {
@@ -29,7 +45,7 @@ export const classifyDocumentHeadings = (lines: readonly string[], continuation?
       .trim()
       .toUpperCase()
     const thaiBaseText = text.replace(/[\uE000-\uF8FF]/g, '').replace(/[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]/g, '')
-    for (const heading of headings) {
+    for (const heading of isExportDocument() ? exportHeadings : headings) {
       if (heading.pattern.test(text) || heading.pattern.test(thaiBaseText)) matches.add(heading.categoryId)
     }
   }
@@ -37,7 +53,11 @@ export const classifyDocumentHeadings = (lines: readonly string[], continuation?
   return matches.size === 1 ? { categoryId: [...matches][0], source: 'AUTO_TEXT', confidence: 0.95 } : unknown()
 }
 
-export const classifyCombinedPdfWithText = async (bytes: Buffer, pageCount?: number): Promise<{ pages: PageClassification[]; hasExtractableText: boolean }> => {
+export const classifyCombinedPdfWithText = async (
+  bytes: Buffer,
+  pageCount?: number,
+  categoryIds?: ReadonlyMap<number, number>
+): Promise<{ pages: PageClassification[]; hasExtractableText: boolean }> => {
   const results = Array.from({ length: pageCount ?? 0 }, unknown)
   let hasExtractableText = false
   let task: Awaited<ReturnType<typeof loadPdfJs>> | undefined
@@ -67,13 +87,16 @@ export const classifyCombinedPdfWithText = async (bytes: Buffer, pageCount?: num
           }
           line.items.push({ x, text: item.str })
         }
-        results[index] = classifyDocumentHeadings(
-          lines.map((line) =>
-            line.items
-              .sort((left, right) => left.x - right.x)
-              .map((item) => item.text)
-              .join(' ')
-          )
+        results[index] = mapDetectedCategory(
+          classifyDocumentHeadings(
+            lines.map((line) =>
+              line.items
+                .sort((left, right) => left.x - right.x)
+                .map((item) => item.text)
+                .join(' ')
+            )
+          ),
+          categoryIds
         )
       } catch {
         // Text extraction failure leaves this page available for manual classification.
@@ -90,5 +113,12 @@ export const classifyCombinedPdfWithText = async (bytes: Buffer, pageCount?: num
   return { pages: results, hasExtractableText }
 }
 
-export const classifyCombinedPdf = async (bytes: Buffer, pageCount: number, enabled: ReadonlySet<number>): Promise<PageClassification[]> =>
-  (await classifyCombinedPdfWithText(bytes, pageCount)).pages.map((page) => (enabled.has(page.categoryId) ? page : unknown()))
+export const classifyCombinedPdf = async (bytes: Buffer, pageCount: number, enabled: ReadonlySet<number>, fileName?: string): Promise<PageClassification[]> => {
+  const ids = await MergePdfDataService.getDetectionCategoryMap()
+  const classified = await classifyCombinedPdfWithText(bytes, pageCount, ids)
+  const named = isExportDocument() && !classified.hasExtractableText && fileName ? mapDetectedCategory(detectExportFileName(fileName), ids) : undefined
+  return classified.pages.map((page) => {
+    const selected = named?.source === 'FILENAME' ? named : page
+    return enabled.has(selected.categoryId) ? selected : unknown()
+  })
+}

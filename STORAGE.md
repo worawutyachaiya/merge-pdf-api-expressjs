@@ -7,6 +7,31 @@ this API. Pause the API and email scheduler while applying pending migrations. F
 `schema.sql`, which includes Export Control. The migration adds `MERGE_PDF_EXPORT_RECORD` and scopes
 category revision identity and uniqueness by workflow; existing Import revisions remain unchanged.
 
+Apply `src/_workspace/sql/merge-pdf/migrations/20261207_configure_export_document_types.sql` once after
+the Export workflow migration and before deploying the six-type detector. Pause API/scheduler writes,
+select the intended database, and stop on errors with ROLLBACK. It configures these six default Export types:
+ใบขน Status04, Invoice & Packing, HAWB, PO, Machine export request sheet (MER), and Other (non-DGR, MSDS).
+The first three are required for completion when enabled. Export document Settings supports the same
+add, rename, reorder, disable and restore actions as Import; the fallback Other type stays enabled.
+Additional custom types can be selected manually in the editor. Import settings remain unchanged.
+PO/MER use new stable category codes and available Export IDs; existing IDs are not repurposed.
+Category updates preserve creation audit and earlier revisions. Legacy Export types are disabled and
+listed under Removed document types so users can restore them if needed. Their existing PDFs/categories
+are retained. Fresh databases already include the six defaults in `schema.sql`.
+
+PDF detection follows Import's precedence: a recognized document heading wins over the filename;
+extractable but unrecognized/ambiguous text needs manual selection. A scan without extractable text can
+use a recognized filename. Export treats Invoice and Packing List as one category, adds PO/MER headings,
+and recognizes non-DGR/MSDS as Other. Recognized single-type filenames can classify every page of a
+scanned Export PDF; a mixed scan with an ambiguous filename still needs manual classification. Numeric
+filename prefixes never select category IDs. PO/MER detection resolves IDs from stable codes, including
+when a company already used the detector's logical IDs for custom types. The sample's labelled
+`STATUS = 0409 รวม/ยกไป` is accepted as current Status 04 for Export; event history alone is not proof.
+
+Run `npm run test:export-documents` for detector/settings regressions. To validate the six local sample
+PDFs too, set `EXPORT_DOCUMENT_SAMPLES_DIR` to their directory before running that command. The actual
+sample files are not included in the repository. No database mutation is performed by these tests.
+
 Export Documents (`/export-control/combination`) imports the `Export Record` sheet from an `.xlsx`
 workbook. Preview validates the whole workbook without writing drafts. Reserve drafts commits all
 valid rows in one transaction; any workbook issue prevents the import. The index is `EYY-MMNo`, using
@@ -29,6 +54,15 @@ index and use `index_HAWB_Invoice.pdf` as the output name in `MERGE_PDF_OUTPUT_D
 characters are replaced and names longer than 180 UTF-8 bytes are shortened; those names also include
 the stable job ID to distinguish them. Export never allocates an Import sequence or queues email.
 `/export-control/settings` manages its own document types and order, without email settings.
+
+The checked-in environment files currently send both Import and Export PDFs to
+`\\192.168.14.35\C12_PM-Support\MergePDF_TEST`. UAT uses the corresponding Linux mount
+`/mnt/C12_PM-Support/MergePDF_TEST`; the Windows share variable supplies the path displayed to users.
+`MERGE_PDF_OUTPUT_DIR` selects the write location for new publications, with
+`MERGE_PDF_WINDOWS_SHARE_DIR` and `MERGE_PDF_LINUX_MOUNT_DIR` describing the same share on each OS.
+There is no separate Export output directory. Existing publications retain their recorded locations
+when edited or restored. Even `.env.production` currently points to the `MergePDF_TEST` folder;
+configure the intended deployment environment before using a different share.
 
 Run `npm run test:export-control` for workbook grouping, repeated-import behavior, audit/revisions,
 workflow isolation, filenames and a real PDF complete/revise/cancel/restore test in a temporary folder.

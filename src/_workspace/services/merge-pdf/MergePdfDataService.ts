@@ -1,4 +1,7 @@
-import { getDocumentWorkflow, isGeneralDocument } from './DocumentWorkflow'
+import { getDocumentWorkflow, isExportDocument, isGeneralDocument } from './DocumentWorkflow'
+import { EXPORT_DOCUMENT_TYPES } from './ExportDocumentTypes'
+import { SettingsSQL } from '@src/_workspace/sql/settings/SettingsSQL'
+import type { DocumentOrderRow } from '@src/_workspace/types/settings/Settings'
 import { RecordRevisionSQL, revisionSql } from '@src/_workspace/sql/merge-pdf/RecordRevisionSQL'
 import { MergePdfSQL } from '@src/_workspace/sql/merge-pdf/MergePdfSQL'
 import { getAuditEmployeeCode } from '@src/_workspace/services/merge-pdf/AuditActor'
@@ -82,6 +85,17 @@ interface DocumentStatusRow extends RowDataPacket {
 }
 
 export const MergePdfDataService = {
+  getDetectionCategoryMap: async (): Promise<ReadonlyMap<number, number> | undefined> => {
+    if (!isExportDocument()) return undefined
+    const rows = await MySQLExecute.queryParams<DocumentOrderRow[]>(SettingsSQL.documentOrder())
+    const ids = new Map<number, number>()
+    for (const type of EXPORT_DOCUMENT_TYPES) {
+      const row = rows.find((category) => category.CATEGORY_CODE === type.code)
+      if (!row) throw new Error('Export document types are not configured. Apply the six-document Export migration first.')
+      ids.set(type.id, row.CATEGORY_ID)
+    }
+    return ids
+  },
   getNextImportNumber: async (prefix: string) => {
     const [row] = await MySQLExecute.queryParams<FileSequenceRow[]>(MergePdfSQL.getNextImportNumber(), [prefix])
     return row

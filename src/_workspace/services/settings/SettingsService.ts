@@ -37,10 +37,12 @@ export const SettingsService = {
       const updated = withPositions.filter((item) => item.categoryId !== null)
       let nextId = Math.max(0, ...byId.keys()) + 1
       if (nextId + order.length - existing.length - 1 > 255) throw issue('The document type limit has been reached')
-      if (updated.some((item) => {
-        const row = byId.get(item.categoryId!)!
-        return row.SORT_ORDER !== item.position || row.CATEGORY_NAME !== item.name || row.IS_ENABLED !== Number(item.enabled)
-      })) {
+      if (
+        updated.some((item) => {
+          const row = byId.get(item.categoryId!)!
+          return row.SORT_ORDER !== item.position || row.CATEGORY_NAME !== item.name || row.IS_ENABLED !== Number(item.enabled)
+        })
+      ) {
         const valueByCategory = (value: (item: (typeof updated)[number]) => unknown) =>
           revisionSql(SettingsSQL.categoryValues(updated.length), ...updated.flatMap((item) => [item.categoryId, value(item)]))
         await replaceActiveRecords(
