@@ -42,7 +42,15 @@ export const ExportRecordImportService = {
       draftCount: reservations.length,
       rowCount: reservations.reduce((count, row) => count + row.data.rows.length, 0),
       issues,
-      drafts: reservations.map((row) => ({ index: row.index, hawb: row.hawb, invoice: row.invoice, rowCount: row.data.rows.length, firstRow: row.data.rows[0].rowNumber })),
+      drafts: reservations.map((row) => ({
+        index: row.index,
+        number: row.number,
+        shipDate: row.shipDate,
+        hawb: row.hawb,
+        invoice: row.invoice,
+        rowCount: row.data.rows.length,
+        firstRow: row.data.rows[0].rowNumber,
+      })),
     }
   },
   import: async (fileName: string, bytes: Buffer, updateExistingDrafts = false) => {

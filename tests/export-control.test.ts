@@ -158,6 +158,35 @@ test('a missing identity does not inherit the preceding shipment and invalid dat
   withDocumentWorkflow('GENERAL', () => assert.throws(() => ExportRecordImportService.preview('record.xlsx', reservationSource()), /Export Control/))
 })
 
+test('preview explains each index with the shipment date and No, including invoices on continuation rows', () => {
+  const preview = exportWork(() => ExportRecordImportService.preview('record.xlsx', reservationSource()))
+  assert.deepEqual(
+    preview.drafts.map((draft) => [draft.index, draft.number, draft.shipDate]),
+    [
+      ['E26-12879', '879', '2026-12-01'],
+      ['E26-12879', '879', '2026-12-01'],
+      ['E26-12880', '880', '2026-12-02'],
+    ]
+  )
+
+  for (const date1904 of [false, true]) {
+    const workbook = XLSX.utils.book_new()
+    workbook.Workbook = { WBProps: { date1904 } }
+    const sheet = XLSX.utils.aoa_to_sheet([
+      ['File no.', 'No.', 'HAWB', 'Invoice no.', 'Ship Date'],
+      [26, 1, 'HAWB-JAN', 'INV-JAN', date1904 ? 44567 : 46029],
+    ])
+    sheet.E2.z = 'dd-mmm-yy'
+    XLSX.utils.book_append_sheet(workbook, sheet, 'Export Record')
+    const bytes = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }) as Buffer
+    const january = exportWork(() => ExportRecordImportService.preview('record.xlsx', bytes))
+    assert.deepEqual(january.issues, [])
+    assert.equal(january.drafts[0].index, 'E26-011')
+    assert.equal(january.drafts[0].number, '1')
+    assert.equal(january.drafts[0].shipDate, '2026-01-07')
+  }
+})
+
 test('reimport does not duplicate drafts; updates revise only opted-in drafts with employee audit', async (t) => {
   const saved = new Map<string, { MERGE_PDF_EXPORT_RECORD_ID: number; MERGE_PDF_JOB_ID: number; SOURCE_DATA: unknown; STATUS: string; INUSE: number }>()
   const revisions: { sql: string; params: unknown[] }[] = []

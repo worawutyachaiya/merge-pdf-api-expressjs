@@ -85,7 +85,14 @@ export const reserveExportRecord = (workbook: ExportRecordWorkbook) => {
       issues.push({ rowNumber: group.shipmentRow.rowNumber, message: 'The reserved index is too long' })
       continue
     }
-    reservations.push({ index, hawb: group.hawb, invoice: group.invoice, data: { ...workbook, shipmentRow: group.shipmentRow, rows: group.rows } })
+    reservations.push({
+      index,
+      number: group.number,
+      shipDate: `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
+      hawb: group.hawb,
+      invoice: group.invoice,
+      data: { ...workbook, shipmentRow: group.shipmentRow, rows: group.rows },
+    })
   }
   return { reservations, issues }
 }

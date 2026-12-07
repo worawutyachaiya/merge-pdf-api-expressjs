@@ -43,6 +43,8 @@ export interface ExportRecordIssue {
 
 export interface ExportRecordReservation {
   index: string
+  number: string
+  shipDate: string
   hawb: string
   invoice: string
   data: ExportRecordWorkbook
