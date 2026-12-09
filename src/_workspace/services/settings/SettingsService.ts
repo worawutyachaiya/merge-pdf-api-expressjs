@@ -1,3 +1,4 @@
+import type { SettingsSaveDocumentOrderInput } from '@src/_workspace/types/settings/SettingsInput'
 import { MySQLExecute } from '@src/businessData/dbExecute'
 import { getAuditEmployeeCode } from '@src/_workspace/services/merge-pdf/AuditActor'
 import { replaceActiveRecords } from '@src/_workspace/services/merge-pdf/RecordRevisionService'
@@ -10,7 +11,8 @@ export class SettingsConflictError extends Error {}
 
 export const SettingsService = {
   documentOrder: (): Promise<DocumentOrderRow[]> => MySQLExecute.queryParams<DocumentOrderRow[]>(SettingsSQL.documentOrder()),
-  saveDocumentOrder: async (order: DocumentOrderItem[]): Promise<DocumentOrderRow[]> => {
+  saveDocumentOrder: async (dataItem: SettingsSaveDocumentOrderInput): Promise<DocumentOrderRow[]> => {
+    const { order } = dataItem
     const actor = getAuditEmployeeCode()
     return MySQLExecute.withTransaction(async (conn) => {
       const [current] = await conn.query<DocumentOrderRow[]>(SettingsSQL.documentOrder(true))

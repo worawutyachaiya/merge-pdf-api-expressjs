@@ -1,3 +1,4 @@
+import type { EmailSettingsSearchAccountingPeopleInput, EmailSettingsSaveSettingsInput } from '@src/_workspace/types/email-settings/EmailSettingsInput'
 import { getAuditEmployeeCode } from '@src/_workspace/services/merge-pdf/AuditActor'
 import { EmailSettingsDataService as repo } from '@src/_workspace/services/email-settings/EmailSettingsDataService'
 import type { AccountingPerson, EmailSettings } from '@src/_workspace/types/email-settings/EmailSettings'
@@ -11,7 +12,8 @@ const databaseError = (scope: string, error: unknown): EmailSettingsConfiguratio
 }
 
 export const EmailSettingsService = {
-  searchAccountingPeople: async (search: string, employeeCodes?: string[]): Promise<AccountingPerson[]> => {
+  searchAccountingPeople: async (dataItem: EmailSettingsSearchAccountingPeopleInput): Promise<AccountingPerson[]> => {
+    const { search, employeeCodes } = dataItem
     const required = ['PERSON_HOST', 'PERSON_USER_NAME', 'PERSON_DB', 'PERSON_PORT']
     const missing = required.filter((key) => !process.env[key]?.trim())
     if (process.env.PERSON_PASSWORD === undefined) missing.push('PERSON_PASSWORD')
@@ -39,16 +41,18 @@ export const EmailSettingsService = {
       })
     ).map((row) => String(row.EMPLOYEE_CODE))
     // Validate the directory connection even if no recipients have been selected yet.
-    const people = await EmailSettingsService.searchAccountingPeople('', codes.length ? codes : undefined)
+    const people = await EmailSettingsService.searchAccountingPeople({ search: '', employeeCodes: codes.length ? codes : undefined })
     return { revisionNo: settings[0]?.REVISION_NO ?? 1, scheduleTime: settings[0]?.SCHEDULE_TIME ?? '17:00', recipients: codes.length ? people : [] }
   },
-  saveSettings: async (scheduleTime: string, employeeCodes: string[]): Promise<void> => {
+  saveSettings: async (dataItem: EmailSettingsSaveSettingsInput): Promise<EmailSettings> => {
+    const { scheduleTime, employeeCodes } = dataItem
     const actor = getAuditEmployeeCode()
     const codes = [...new Set(employeeCodes.map((code) => code.trim()).filter(Boolean))]
-    const people = await EmailSettingsService.searchAccountingPeople('', codes.length ? codes : undefined)
+    const people = await EmailSettingsService.searchAccountingPeople({ search: '', employeeCodes: codes.length ? codes : undefined })
     if (codes.length && people.length !== codes.length) {
       throw new EmailSettingsInputError('Every selected recipient must be an active Accounting employee with a valid email address')
     }
     await repo.saveSettings(scheduleTime, codes, actor)
+    return EmailSettingsService.getSettings()
   },
 }

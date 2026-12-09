@@ -30,7 +30,7 @@ const createDailyDigest = async (conn: PoolConnection, date: string, scheduleTim
     }
     const queueCount = await repo.queuedItemCount(conn)
     const codes = (await repo.recipientCodes(conn)).map((row) => String(row.EMPLOYEE_CODE))
-    const people = queueCount && codes.length ? await EmailSettingsService.searchAccountingPeople('', codes) : []
+    const people = queueCount && codes.length ? await EmailSettingsService.searchAccountingPeople({ search: '', employeeCodes: codes }) : []
     const status = queueCount === 0 ? 'SENT' : people.length === 0 ? 'NO_RECIPIENTS' : 'PENDING'
     const digestId = existing?.MERGE_PDF_EMAIL_DIGEST_ID ?? (await repo.insertDigest(conn, date, scheduleTime, status))
     if (status === 'PENDING') await repo.attachDigestItems(conn, digestId, people)

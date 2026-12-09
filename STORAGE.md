@@ -1,5 +1,30 @@
 # Merge PDF setup
 
+## Backend code pattern
+
+Merge PDF, Export Record, document Settings and email Settings follow the masterdata modules:
+Controller -> Model -> Service -> SQL. Controllers read and validate HTTP input and build the existing
+Status/Message/ResultOnDb response. Models forward a typed dataItem object. Shared input types live
+under `_workspace/types`; Services handle workflow rules, file preparation and transactions. Internal
+DataService helpers keep database reads/writes together, and SQL files contain the actual queries.
+
+SQL uses full SELECT/FROM/WHERE/INSERT/UPDATE blocks and one selected column per line, following the
+OrderType and UnitOfMeasurement examples. Values, including Excel strings, JSON and PDF BLOBs, remain
+bound parameters. Workflow/table identifiers come from server-owned allowlists. The revision helper
+preserves stable IDs, creation audit, historical revisions, IS_CURRENT and soft-delete behavior inside
+the caller's transaction; formatting changes do not change those rules.
+Run `npm run test:company-pattern` for Settings/email HTTP input, workflow, audit and response contracts.
+
+## Database setup
+
+The `temp/manual-import-document-number` branch includes temporary manual Import numbering. Deploy
+the API and web from that same branch to use it together with the latest Export features. Import Add New
+can accept an explicit document number, and its suggested next number follows existing Import jobs.
+Existing or cancelled document numbers cannot be reused; the sequence never moves backwards.
+General Documents keeps its own names and Export continues reserving indexes from Excel.
+Run `npm run test:import-numbering` for manual numbering, duplicate handling and the Model/HTTP contract.
+The temporary feature requires no additional database migration beyond the latest `export-team` migrations.
+
 Export Control uses menu IDs 799 (Export Documents) and 800 (Settings Export).
 Existing databases must apply `src/_workspace/sql/merge-pdf/migrations/20261201_add_document_workflow.sql`
 and then `src/_workspace/sql/merge-pdf/migrations/20261203_add_export_control.sql` once, before deploying
@@ -14,6 +39,13 @@ select the intended database, and stop on errors with ROLLBACK. It configures th
 The first three are required for completion when enabled. Export document Settings supports the same
 add, rename, reorder, disable and restore actions as Import; the fallback Other type stays enabled.
 Additional custom types can be selected manually in the editor. Import settings remain unchanged.
+
+Apply `src/_workspace/sql/merge-pdf/migrations/20261207_group_export_invoices.sql` before deploying the
+grouped Export importer to an existing database. It expands the Export invoice summary to TEXT without
+changing existing jobs, source revisions or PDFs. Fresh databases already have this change in schema.sql.
+Apply `src/_workspace/sql/merge-pdf/migrations/20261209_add_export_record_overrides.sql` before deploying
+the Draft HAWB/Invoice editor. It adds nullable Export override columns; existing values are unchanged.
+Deploy the API and frontend together after the migration. This file is not applied automatically.
 PO/MER use new stable category codes and available Export IDs; existing IDs are not repurposed.
 Category updates preserve creation audit and earlier revisions. Legacy Export types are disabled and
 listed under Removed document types so users can restore them if needed. Their existing PDFs/categories
@@ -34,23 +66,57 @@ sample files are not included in the repository. No database mutation is perform
 
 Export Documents (`/export-control/combination`) imports the `Export Record` sheet from an `.xlsx`
 workbook. Preview validates the whole workbook without writing drafts. Reserve drafts commits all
-valid rows in one transaction; any workbook issue prevents the import. The index is `EYY-MMNo`, using
-the shipment's Ship Date year/month and the numeric No without extra padding. For example, No 879 in
-December 2026 becomes `E26-12879`. File no., when present, must agree with the shipment year. Blank
+valid rows in one transaction; any workbook issue prevents the import. New indexes use `EYY-xxxx`:
+YY comes from `Inv Date` within the document set, and xxxx is the numeric `No` padded to at least four digits.
+For example, No 1 in invoice year 2026 becomes `E26-0001`, and No 879 becomes `E26-0879`.
+The number is taken from the file, never allocated from a monthly or yearly database sequence.
+Ship Date, File no., upload date and invoice month do not determine the new index. Every invoice in
+one set must have a valid Inv Date, and every date must match exactly (year, month and day). Missing
+invoice dates, invalid dates or any differing dates block the entire import. Validation identifies the
+No., HAWB, offending invoices or dates and source rows. Blank cargo continuation rows may inherit
+their own invoice's date; they are not treated as another invoice with a missing date. Blank
 identity cells on continuation rows inherit the current shipment and invoice. A repeated No can start
-another invoice within that shipment. Each index + HAWB + Invoice reserves one draft; identity matching
-ignores HAWB/Invoice letter case. Source snapshots retain every column by Excel column letter, repeated
+another invoice within that shipment. Each index + HAWB reserves one draft containing all its invoices.
+Adding or reordering invoices does not create a new identity. Matching ignores HAWB letter case, and
+invoice lists collapse repeated invoice numbers without losing their cargo rows. Source snapshots retain every column by Excel column letter, repeated
 and blank headers, display text, raw values, cached formulas, source row numbers and shared shipment data.
 
-Uploading the same identity again never creates a duplicate. Existing drafts remain unchanged by
+Uploading the same identity again never creates a duplicate. Preview reads existing reservations and
+shows new/duplicate counts, the existing index and draft/completed/cancelled state for each match.
+Reserve rechecks under transaction locks; a unique identity hash rejects concurrent duplicate inserts.
+New reservations are inserted in batches of up to 100 sets and approximately 1 MiB of snapshot data.
+Each batch inserts parent jobs, resolves their IDs by UUID, and inserts source snapshots using bound
+parameters and the same employee audit fields. All batches share one transaction; any failure rolls
+back the entire import. Existing-draft updates continue to use the revision service.
+Previously reserved monthly indexes remain unchanged, including PDF names and publication paths.
+Their saved No, invoice year and HAWB identify them when uploading with the annual format.
+For legacy snapshots without Inv Date, the previously reserved index year is used for matching only.
+Multiple existing per-invoice jobs for one set block import and require consolidation; they are never
+automatically selected, merged, cancelled or deleted. This preserves any attached PDFs and publication history.
+Existing drafts remain unchanged by
 default; users with update permission can opt into updating their imported details. These updates use
 the revision service and preserve attached PDFs and edits. Completed and cancelled jobs are skipped.
 Cancellation retains source snapshots and their reservation, just as it retains source PDFs for restore.
 The draft's parent `INUSE` controls cancellation visibility.
 
+Users with update permission can edit HAWB and add, remove or rename invoices in Draft only. The server
+locks the job, verifies ROW_VERSION and rejects Completed/Completing documents. All changes use the
+record revision service with the employee audit code, preserving the index, original Excel cells and PDFs.
+Original HAWB remains the workbook matching identity. The existing unique identity hash protects the
+effective index + HAWB as well; conflicting edits roll back. Lists, searches and output filenames use the
+effective values. Metadata editing never rewrites text inside the attached PDFs.
+
+Invoice changes store additions and exclusions relative to Excel, rather than a replacement list. When
+Update draft imports newer Excel, apply these changes to the new source, ignoring case for duplicates.
+For example, source A/B/C plus manual D followed by source A/B/C/D/E becomes A/B/C/D/E with one D.
+Manual exclusions persist until restored. Use Excel value clears the selected field's overrides on Save,
+using the latest imported workbook; HAWB and invoice resets are independent. New manual invoices inherit
+the set's Inv Date. If an Excel update would leave no invoices, it is rejected without partial writes.
+
 Export Save & Complete and Save Changes use the existing PDF editor, required document settings,
 Status 04 confirmation, stamping, revision and share-publication workflow. They preserve the imported
-index and use `index_HAWB_Invoice.pdf` as the output name in `MERGE_PDF_OUTPUT_DIR`. Unsafe filename
+index and use `index_HAWB_Invoice.pdf` as the output name in `MERGE_PDF_OUTPUT_DIR`, with the invoice list
+in the Invoice part of the one merged PDF for the set. Unsafe filename
 characters are replaced and names longer than 180 UTF-8 bytes are shortened; those names also include
 the stable job ID to distinguish them. Export never allocates an Import sequence or queues email.
 `/export-control/settings` manages its own document types and order, without email settings.

@@ -17,7 +17,13 @@ export interface ExportRecordWorkbook {
 export interface ExportRecordSnapshot {
   INDEX_CODE: string
   HAWB: string
+  SOURCE_HAWB: string
+  HAWB_OVERRIDE?: string | null
+  INVOICE_ADDITIONS?: string[] | null
+  INVOICE_REMOVALS?: string[] | null
+  SOURCE_INVOICES: ExportRecordInvoice[]
   INVOICE_NO: string
+  INVOICES: ExportRecordInvoice[]
   SOURCE_FILE_NAME: string
   SOURCE_SHEET_NAME: string
   SOURCE_DATA: ExportRecordWorkbook
@@ -28,10 +34,16 @@ export interface ExportRecordSnapshot {
   UPDATE_DATE: string
 }
 
+export interface ExportRecordInvoice {
+  number: string
+  date: string | null
+  firstRow: number
+  rowCount: number
+}
+
 export interface ExportRecordGroup {
   number: string
   hawb: string
-  invoice: string
   shipmentRow: ExportRecordWorkbook['rows'][number]
   rows: ExportRecordWorkbook['rows']
 }
@@ -39,13 +51,32 @@ export interface ExportRecordGroup {
 export interface ExportRecordIssue {
   rowNumber: number
   message: string
+  number?: string
+  hawb?: string
+  summary?: string
+  details?: { label: string; rows: number[] }[]
 }
 
 export interface ExportRecordReservation {
   index: string
   number: string
-  shipDate: string
+  invoiceDate: string
   hawb: string
   invoice: string
+  invoices: ExportRecordInvoice[]
   data: ExportRecordWorkbook
+}
+
+export interface ExistingExportRecord {
+  MERGE_PDF_EXPORT_RECORD_ID: number
+  MERGE_PDF_JOB_ID: number
+  INDEX_CODE: string
+  HAWB: string
+  HAWB_OVERRIDE?: string | null
+  INVOICE_ADDITIONS?: string[] | string | null
+  INVOICE_REMOVALS?: string[] | string | null
+  INVOICE_NO: string
+  SOURCE_DATA: ExportRecordWorkbook | string
+  STATUS: string
+  INUSE: number
 }

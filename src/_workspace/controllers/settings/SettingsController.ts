@@ -1,7 +1,9 @@
+import { SettingsModel } from '@src/_workspace/models/settings/SettingsModel'
 import type { Request, Response } from 'express'
+import type { ResponseI } from '@src/types/ResponseI'
 import { z } from 'zod'
 import { AuditActorError, withAuditActor } from '@src/_workspace/services/merge-pdf/AuditActor'
-import { SettingsConflictError, SettingsService } from '@src/_workspace/services/settings/SettingsService'
+import { SettingsConflictError } from '@src/_workspace/services/settings/SettingsService'
 import { documentOrderFields } from '@src/_workspace/routes/settings/SettingsValidation'
 
 const handle =
@@ -10,9 +12,9 @@ const handle =
     res.setHeader('Cache-Control', 'no-store')
     try {
       const rows = mutation
-        ? await withAuditActor(req.body?.UPDATE_BY, () => SettingsService.saveDocumentOrder(documentOrderFields.parse(req.body).order))
-        : await SettingsService.documentOrder()
-      res.json({ Status: true, Message: 'Success', ResultOnDb: rows, MethodOnDb: method, TotalCountOnDb: rows.length })
+        ? await withAuditActor(req.body?.UPDATE_BY, () => SettingsModel.saveDocumentOrder({ order: documentOrderFields.parse(req.body).order }))
+        : await SettingsModel.documentOrder()
+      res.json({ Status: true, Message: 'Success', ResultOnDb: rows, MethodOnDb: method, TotalCountOnDb: rows.length } satisfies ResponseI)
     } catch (error) {
       const status = error instanceof AuditActorError ? error.statusCode : error instanceof z.ZodError ? 400 : error instanceof SettingsConflictError ? 409 : 503
       if (status === 503) console.error('Settings operation failed:', method, error instanceof Error ? error.message : 'Unknown error')

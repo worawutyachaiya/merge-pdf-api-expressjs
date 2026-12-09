@@ -21,6 +21,9 @@ import { createMergePdfRouter } from '../src/_workspace/routes/merge-pdf/MergePd
 
 const general = <T>(work: () => T) => withDocumentWorkflow('GENERAL', () => withAuditActor('TEST', work))
 
+// SQL layout may vary; these repository mocks inspect statement structure.
+const compactSql = (sql: string) => sql.replace(/\s+/g, ' ').replace(/\s+,/g, ',').trim()
+
 test('concurrent requests retain their own workflow across asynchronous work', async () => {
   await Promise.all([
     withDocumentWorkflow('GENERAL', async () => {
@@ -49,7 +52,7 @@ test('searches, dashboards, locks, restoration and binary reads enforce the work
     })
   }
   const revision = RecordRevisionSQL.insertReplacement('MERGE_PDF_JOB', [{ MERGE_PDF_JOB_ID: 1, REVISION_NO: 1 }], {}, 'TEST')
-  assert.match(revision.sql, /SELECT MERGE_PDF_JOB_ID, WORKFLOW,/)
+  assert.match(compactSql(revision.sql), /SELECT MERGE_PDF_JOB_ID, WORKFLOW,/)
 })
 
 const fixture = async (t: TestContext) => {
@@ -132,11 +135,11 @@ const fixture = async (t: TestContext) => {
 
 test('complete saves a real PDF in page order without Index, numbering, required types, share or email', async t => {
   const f = await fixture(t)
-  const detail = await general(() => MergePdfService.complete(1, 1, { title: 'My document', reference: null }))
+  const detail = await general(() => MergePdfService.complete({ jobId: 1, rowVersion: 1, fields: { title: 'My document', reference: null } }))
   assert.equal(detail.job.STATUS, 'COMPLETED')
   assert.equal(detail.job.JOB_TITLE, 'My document')
   assert.equal(detail.publications[0].NETWORK_PATH, null)
-  const downloaded = await general(() => MergePdfService.publicationPdf(1, 1))
+  const downloaded = await general(() => MergePdfService.publicationPdf({ jobId: 1, publicationId: 1 }))
   assert.equal(downloaded?.fileName, 'My document.pdf')
   const pdf = await PDFDocument.load(downloaded!.bytes)
   assert.equal(pdf.getPageCount(), 2)
@@ -159,15 +162,15 @@ test('editor save supports draft title, edits, completion and subsequent revisio
     title: 'Editor document', stampCoordinates: { x: 0.5, y: 0.5 },
     pages: f.pages, documents: f.documents,
   })
-  const draft = await general(() => MergePdfService.saveEditorDraft(1, 1, { ...changes, uploads: [] }))
+  const draft = await general(() => MergePdfService.saveEditorDraft({ jobId: 1, rowVersion: 1, changes: { ...changes, uploads: [] } }))
   assert.equal(draft.job.JOB_TITLE, 'Editor document')
   assert.equal(draft.job.STATUS, 'DRAFT')
-  const saved = await general(() => MergePdfService.completeEditor(1, draft.job.ROW_VERSION, { ...changes, uploads: [] }))
+  const saved = await general(() => MergePdfService.completeEditor({ jobId: 1, rowVersion: draft.job.ROW_VERSION, changes: { ...changes, uploads: [] } }))
   assert.equal(saved.job.STATUS, 'COMPLETED')
-  const revised = await general(() => MergePdfService.completeEditor(1, saved.job.ROW_VERSION, { ...changes, title: 'Revised document', uploads: [] }))
+  const revised = await general(() => MergePdfService.completeEditor({ jobId: 1, rowVersion: saved.job.ROW_VERSION, changes: { ...changes, title: 'Revised document', uploads: [] } }))
   assert.equal(revised.job.REVISION_NO, 2)
   assert.equal(f.output()?.fileName, 'Revised document.pdf')
-  await assert.rejects(general(() => MergePdfService.complete(1, 1)), /Job changed/)
+  await assert.rejects(general(() => MergePdfService.complete({ jobId: 1, rowVersion: 1 })), /Job changed/)
 })
 
 test('general creation keeps a custom name and does not reserve a Combination sequence', async t => {
@@ -177,9 +180,9 @@ test('general creation keeps a custom name and does not reserve a Combination se
     f.job.JOB_TITLE = title
     return 1
   })
-  const created = await general(() => MergePdfService.create('Custom name', null, '2026-12'))
+  const created = await general(() => MergePdfService.create({ title: 'Custom name', reference: null, month: '2026-12' }))
   assert.equal(created.job.JOB_TITLE, 'Custom name')
-  await assert.rejects(general(() => MergePdfService.nextCode()), /do not use monthly numbering/)
+  await assert.rejects(general(() => MergePdfService.nextCode({  })), /do not use monthly numbering/)
 })
 
 test('Combination still enforces required types and confirmed status 04', async t => {
@@ -188,12 +191,12 @@ test('Combination still enforces required types and confirmed status 04', async 
   t.mock.method(repo, 'getLatestPublished', async () => undefined)
   t.mock.method(repo, 'getRequiredCategoryIds', async () => [1, 2])
   const changes = { ...editorChangesSchema.parse({ pages: f.pages, documents: f.documents }), uploads: [] }
-  await assert.rejects(withAuditActor('TEST', () => MergePdfService.completeEditor(1, 1, changes)), /required document types/)
+  await assert.rejects(withAuditActor('TEST', () => MergePdfService.completeEditor({ jobId: 1, rowVersion: 1, changes })), /required document types/)
   t.mock.method(repo, 'getRequiredCategoryIds', async () => [])
   f.pages[0].CATEGORY_ID = 1
-  await assert.rejects(withAuditActor('TEST', () => MergePdfService.completeEditor(1, 1, {
+  await assert.rejects(withAuditActor('TEST', () => MergePdfService.completeEditor({ jobId: 1, rowVersion: 1, changes: {
     ...changes, pages: f.pages,
-  })), /Every import entry must have status 04/)
+  } })), /Every import entry must have status 04/)
 })
 
 test('multipart editor requests retain GENERAL workflow after upload middleware and download a Unicode filename', async t => {
@@ -223,20 +226,20 @@ test('multipart editor requests retain GENERAL workflow after upload middleware 
 
 test('cancellation and restoration keep database PDFs without accessing the share or email queue', async t => {
   const f = await fixture(t)
-  await general(() => MergePdfService.complete(1, 1))
+  await general(() => MergePdfService.complete({ jobId: 1, rowVersion: 1 }))
   const saved = f.output()!.bytes
-  await general(() => MergePdfService.deleteJob(1, f.job.ROW_VERSION))
+  await general(() => MergePdfService.deleteJob({ jobId: 1, rowVersion: f.job.ROW_VERSION }))
   assert.equal(f.job.INUSE, 0)
-  const restored = await general(() => MergePdfService.restoreJob(1, f.job.ROW_VERSION))
+  const restored = await general(() => MergePdfService.restoreJob({ jobId: 1, rowVersion: f.job.ROW_VERSION }))
   assert.equal(restored.job.INUSE, 1)
   assert.deepEqual(f.output()!.bytes, saved)
 })
 
 test('general completion rejects an empty document or name', async t => {
   const f = await fixture(t)
-  await assert.rejects(general(() => MergePdfService.complete(1, 1, { title: ' ', reference: null })), /Enter a document name/)
+  await assert.rejects(general(() => MergePdfService.complete({ jobId: 1, rowVersion: 1, fields: { title: ' ', reference: null } })), /Enter a document name/)
   t.mock.method(repo, 'getPages', async () => [])
-  await assert.rejects(general(() => MergePdfService.complete(1, 1)), /Add at least one page/)
+  await assert.rejects(general(() => MergePdfService.complete({ jobId: 1, rowVersion: 1 })), /Add at least one page/)
   assert.equal(f.output(), undefined)
 })
 
@@ -246,7 +249,7 @@ test('general editor ignores legacy classifications and saves page notes without
   f.pages[0].DESCRIPTION = 'Keep this page note'
   t.mock.method(repo, 'getEnabledCategoryIds', () => { throw new Error('General editor must not read document-order settings') })
   const changes = general(() => editorChangesSchema.parse({ pages: f.pages, documents: f.documents }))
-  const saved = await general(() => MergePdfService.completeEditor(1, 1, { ...changes, uploads: [] }))
+  const saved = await general(() => MergePdfService.completeEditor({ jobId: 1, rowVersion: 1, changes: { ...changes, uploads: [] } }))
   assert.ok(saved.pages.every(page => page.CATEGORY_ID === 10 && page.CLASSIFICATION_SOURCE === 'USER'))
   assert.equal(saved.pages[0].DESCRIPTION, 'Keep this page note')
 })
@@ -280,6 +283,8 @@ test('database-only completion succeeds with NULL path; a Combination share fail
     const calls: { sql: string; params: unknown[] }[] = []
     const conn = {
       query: async (sql: string, params: unknown[]) => {
+    sql = compactSql(sql)
+
         calls.push({ sql, params })
         if (sql.startsWith('SELECT MERGE_PDF_PUBLICATION_ID')) return [[{ MERGE_PDF_PUBLICATION_ID: 1, REVISION_NO: 1 }]]
         if (sql.startsWith('SELECT MERGE_PDF_JOB_ID')) return [[{ MERGE_PDF_JOB_ID: 1, REVISION_NO: 1 }]]

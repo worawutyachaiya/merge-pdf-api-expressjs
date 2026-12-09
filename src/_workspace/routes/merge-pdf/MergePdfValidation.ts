@@ -18,6 +18,13 @@ export const createFields = jobFields.extend({ jobCode: z.string().trim().max(16
 
 export const versionFields = z.object({ rowVersion: version })
 export const hawbFields = versionFields.extend({ hawb: z.string().max(1000).nullable() })
+const exportMetadataText = z.string().trim().min(1).max(255)
+  .refine(value => !Array.from(value).some(character => character.charCodeAt(0) < 32), 'Invalid text')
+export const exportRecordEditFields = versionFields.extend({
+  hawb: exportMetadataText.nullable().optional(),
+  invoices: z.array(exportMetadataText.refine(value => !value.includes(','), 'Invalid invoice number')).min(1).max(1000).nullable().optional(),
+  resetInvoices: z.boolean().default(false),
+}).refine(fields => fields.hawb !== undefined || fields.invoices !== undefined, 'Select a field to update')
 
 export const completeFields = versionFields.extend({ fields: jobFields.optional() })
 
