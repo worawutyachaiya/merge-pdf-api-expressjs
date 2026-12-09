@@ -14,7 +14,9 @@ const fieldsByTable = {
   MERGE_PDF_PUBLICATION:
     'MERGE_PDF_JOB_ID PUBLICATION_VERSION STATUS OUTPUT_FILE_NAME OUTPUT_SIZE_BYTES OUTPUT_SHA256 OUTPUT_PDF_BYTES OUTPUT_PAGE_COUNT NETWORK_PATH FAILURE_CODE PUBLISH_DATE',
   MERGE_PDF_FILE_SEQUENCE: 'PREFIX NEXT_VALUE',
-  MERGE_PDF_EXPORT_RECORD: 'MERGE_PDF_JOB_ID INDEX_CODE HAWB INVOICE_NO IDENTITY_SHA256 SOURCE_FILE_NAME SOURCE_SHA256 SOURCE_SHEET_NAME SOURCE_DATA',
+  MERGE_PDF_EXPORT_RECORD:
+    'MERGE_PDF_JOB_ID INDEX_CODE HAWB HAWB_OVERRIDE INVOICE_NO INVOICE_ADDITIONS INVOICE_REMOVALS ' +
+    'IDENTITY_SHA256 SOURCE_FILE_NAME SOURCE_SHA256 SOURCE_SHEET_NAME SOURCE_DATA',
   MERGE_PDF_EMAIL_SETTING: 'SCHEDULE_TIME TIME_ZONE',
   MERGE_PDF_EMAIL_RECIPIENT: 'EMPLOYEE_CODE',
   MERGE_PDF_EMAIL_QUEUE: 'MERGE_PDF_JOB_ID MERGE_PDF_PUBLICATION_ID STATUS ATTEMPT_COUNT LAST_ERROR SENT_DATE',
@@ -44,12 +46,29 @@ export const RecordRevisionSQL = {
   selectActive: (table: RevisionTable, where: string, changes: Record<string, unknown>): string => {
     const columns = fieldsByTable[table].split(' ')
     for (const field of Object.keys(changes)) if (!columns.includes(field)) throw new Error(`Cannot revise ${table}.${field}`)
-    return `SELECT ${table}_ID, ${table === 'MERGE_PDF_CATEGORY' ? 'WORKFLOW, ' : ''}REVISION_NO FROM ${table} WHERE INUSE = 1 AND IS_CURRENT = 1 AND (${where}) FOR UPDATE`
+    return `SELECT
+        ${table}_ID
+      , ${table === 'MERGE_PDF_CATEGORY' ? 'WORKFLOW, ' : ''}REVISION_NO
+    FROM
+        ${table}
+    WHERE
+        INUSE = 1
+        AND IS_CURRENT = 1
+        AND (${where})
+    FOR UPDATE`
   },
   retire: (table: RevisionTable, rows: readonly RevisionRow[], actor: string) => {
     const identity = identityOf(table, rows)
     return {
-      sql: `UPDATE ${table} SET INUSE = 0, IS_CURRENT = 0, UPDATE_BY = ? WHERE INUSE = 1 AND IS_CURRENT = 1 AND ${identity.predicate}`,
+      sql: `UPDATE ${table}
+    SET
+        INUSE = 0
+      , IS_CURRENT = 0
+      , UPDATE_BY = ?
+    WHERE
+        INUSE = 1
+        AND IS_CURRENT = 1
+        AND ${identity.predicate}`,
       params: [actor, ...identity.params],
     }
   },
@@ -69,8 +88,26 @@ export const RecordRevisionSQL = {
       return '?'
     })
     return {
-      sql: `INSERT INTO ${table} (${columns.join(', ')}, REVISION_NO, IS_CURRENT, INUSE, CREATE_BY, UPDATE_BY)
-     SELECT ${expressions.join(', ')}, REVISION_NO + 1, 1, 1, CREATE_BY, ? FROM ${table} WHERE ${identity.predicate}`,
+      sql: `INSERT INTO ${table}
+    (
+        ${columns.join(', ')}
+      , REVISION_NO
+      , IS_CURRENT
+      , INUSE
+      , CREATE_BY
+      , UPDATE_BY
+    )
+    SELECT
+        ${expressions.join(', ')}
+      , REVISION_NO + 1
+      , 1
+      , 1
+      , CREATE_BY
+      , ?
+    FROM
+        ${table}
+    WHERE
+        ${identity.predicate}`,
       params: [...values, actor, ...identity.params],
     }
   },

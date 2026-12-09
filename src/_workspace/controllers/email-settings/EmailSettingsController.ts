@@ -1,7 +1,9 @@
+import { EmailSettingsModel } from '@src/_workspace/models/email-settings/EmailSettingsModel'
 import type { Request, Response } from 'express'
+import type { ResponseI } from '@src/types/ResponseI'
 import { z } from 'zod'
 import { AuditActorError, withAuditActor } from '@src/_workspace/services/merge-pdf/AuditActor'
-import { EmailSettingsConfigurationError, EmailSettingsInputError, EmailSettingsService } from '@src/_workspace/services/email-settings/EmailSettingsService'
+import { EmailSettingsConfigurationError, EmailSettingsInputError } from '@src/_workspace/services/email-settings/EmailSettingsService'
 import { accountingPeopleFields, emailSettingsFields } from '@src/_workspace/routes/email-settings/EmailSettingsValidation'
 
 type Handler = (req: Request) => Promise<unknown>
@@ -12,7 +14,7 @@ const handle =
     try {
       const result = mutation ? await withAuditActor(req.body?.UPDATE_BY, () => handler(req)) : await handler(req)
       const rows = Array.isArray(result) ? result : [result]
-      res.json({ Status: true, Message: 'Success', ResultOnDb: rows, MethodOnDb: method, TotalCountOnDb: rows.length })
+      res.json({ Status: true, Message: 'Success', ResultOnDb: rows, MethodOnDb: method, TotalCountOnDb: rows.length } satisfies ResponseI)
     } catch (error) {
       const inputError = error instanceof z.ZodError || error instanceof EmailSettingsInputError
       const status = error instanceof AuditActorError ? error.statusCode : inputError ? 400 : 503
@@ -29,17 +31,16 @@ const handle =
   }
 
 export const EmailSettingsController = {
-  detail: handle('Get email settings', () => EmailSettingsService.getSettings()),
+  detail: handle('Get email settings', () => EmailSettingsModel.getSettings()),
   accountingPeople: handle('Search Accounting email recipients', (req) => {
     const { search } = accountingPeopleFields.parse(req.body ?? {})
-    return EmailSettingsService.searchAccountingPeople(search)
+    return EmailSettingsModel.searchAccountingPeople({ search })
   }),
   save: handle(
     'Save email settings',
     async (req) => {
       const fields = emailSettingsFields.parse(req.body)
-      await EmailSettingsService.saveSettings(fields.scheduleTime, fields.employeeCodes)
-      return EmailSettingsService.getSettings()
+      return EmailSettingsModel.saveSettings({ scheduleTime: fields.scheduleTime, employeeCodes: fields.employeeCodes })
     },
     true
   ),

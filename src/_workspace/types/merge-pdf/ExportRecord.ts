@@ -17,6 +17,11 @@ export interface ExportRecordWorkbook {
 export interface ExportRecordSnapshot {
   INDEX_CODE: string
   HAWB: string
+  SOURCE_HAWB: string
+  HAWB_OVERRIDE?: string | null
+  INVOICE_ADDITIONS?: string[] | null
+  INVOICE_REMOVALS?: string[] | null
+  SOURCE_INVOICES: ExportRecordInvoice[]
   INVOICE_NO: string
   INVOICES: ExportRecordInvoice[]
   SOURCE_FILE_NAME: string
@@ -67,6 +72,9 @@ export interface ExistingExportRecord {
   MERGE_PDF_JOB_ID: number
   INDEX_CODE: string
   HAWB: string
+  HAWB_OVERRIDE?: string | null
+  INVOICE_ADDITIONS?: string[] | string | null
+  INVOICE_REMOVALS?: string[] | string | null
   INVOICE_NO: string
   SOURCE_DATA: ExportRecordWorkbook | string
   STATUS: string

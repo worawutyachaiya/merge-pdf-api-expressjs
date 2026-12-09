@@ -49,6 +49,9 @@ const pdfWith = async (...headings: string[]) => {
   return Buffer.from(await pdf.save())
 }
 
+// SQL layout may vary; these repository mocks inspect statement structure.
+const compactSql = (sql: string) => sql.replace(/\s+/g, ' ').replace(/\s+,/g, ',').trim()
+
 test('the six Export types map filenames without treating numeric file prefixes as IDs', () => {
   const files: [string, number][] = [
     ['1. ใบขน Status04.pdf', 1],
@@ -155,6 +158,8 @@ test('Export document settings support custom types, renaming, reordering, disab
   const writes: { sql: string; params: unknown[] }[] = []
   const conn = {
     query: async (sql: string, params: unknown[] = []) => {
+    sql = compactSql(sql)
+
       if (sql.includes('AS CATEGORY_ID')) {
         assert.match(sql, /WORKFLOW = 'EXPORT'/)
         return [current]
@@ -172,10 +177,10 @@ test('Export document settings support custom types, renaming, reordering, disab
       name: row.CATEGORY_NAME,
       enabled: row.IS_ENABLED === 1,
     }))
-  const save = (value: DocumentOrderItem[]) => exporting(() => withAuditActor('TEST', () => SettingsService.saveDocumentOrder(value)))
+  const save = (value: DocumentOrderItem[]) => exporting(() => withAuditActor('TEST', () => SettingsService.saveDocumentOrder({ order: value })))
   await save([...order(), { categoryId: null, name: 'Extra export document', enabled: true }])
   assert.equal(writes.length, 1)
-  assert.match(writes[0].sql, /'EXPORT'/)
+  assert.match(compactSql(writes[0].sql), /'EXPORT'/)
   assert.deepEqual(writes[0].params, [58, 'CUSTOM_58', 'Extra export document', 7, 'TEST', 'TEST'])
 
   writes.length = 0
@@ -187,7 +192,7 @@ test('Export document settings support custom types, renaming, reordering, disab
   assert.ok(replacement.params.includes('Customer purchase order'))
   assert.ok(replacement.params.includes(0))
   assert.ok(replacement.params.includes('TEST'))
-  assert.match(replacement.sql, /WORKFLOW, REVISION_NO/)
+  assert.match(compactSql(replacement.sql), /WORKFLOW, REVISION_NO/)
 
   writes.length = 0
   current.find((row) => row.CATEGORY_ID === 2)!.IS_ENABLED = 0

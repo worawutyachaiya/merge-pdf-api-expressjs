@@ -1,15 +1,75 @@
 import type { PoolConnection, RowDataPacket } from 'mysql2/promise'
 import { MySQLExecute } from '@src/businessData/dbExecute'
 import { ExportRecordSQL } from '@src/_workspace/sql/merge-pdf/ExportRecordSQL'
-import type { ExistingExportRecord, ExportRecordSnapshot } from '@src/_workspace/types/merge-pdf/ExportRecord'
+import type { ExistingExportRecord, ExportRecordReservation, ExportRecordSnapshot } from '@src/_workspace/types/merge-pdf/ExportRecord'
 import { exportRecordInvoices } from './ExportRecordGrouping'
+import { DEFAULT_STAMP_FONT_SIZE } from './StampCoordinates'
+import { effectiveExportInvoices, invoiceOverrideList } from './ExportRecordOverrides'
+import { replaceActiveRecords } from './RecordRevisionService'
+
+interface ReservationInsert {
+  code: string
+  record: ExportRecordReservation
+  hash: Buffer
+}
+
+interface ImportSource {
+  fileName: string
+  sourceHash: Buffer
+  actor: string
+}
 
 export const ExportRecordDataService = {
-  byJob: async (jobId: number): Promise<ExportRecordSnapshot | undefined> => {
-    const [row] = await MySQLExecute.queryParams<(RowDataPacket & ExportRecordSnapshot)[]>(ExportRecordSQL.byJob(), [jobId])
+  insertReservations: async (conn: PoolConnection, items: ReservationInsert[], source: ImportSource): Promise<void> => {
+    // Keep all batches in the caller's transaction. Read IDs back by UUID rather
+    // than assuming AUTO_INCREMENT values are consecutive or returned in order.
+    let batch: (ReservationInsert & { json: string })[] = []
+    let bytes = 0
+    const flush = async () => {
+      if (!batch.length) return
+      await conn.query(ExportRecordSQL.insertJobs(batch.length), batch.flatMap(({ code, record }) => [
+        code, record.index, DEFAULT_STAMP_FONT_SIZE, source.actor, source.actor,
+      ]))
+      const [jobs] = await conn.query<(RowDataPacket & { JOB_ID: number; JOB_CODE: string })[]>(
+        ExportRecordSQL.insertedJobs(batch.length), batch.map(({ code }) => code)
+      )
+      const ids = new Map(jobs.map((job) => [job.JOB_CODE, job.JOB_ID]))
+      const values = batch.flatMap(({ code, record, hash, json }) => {
+        const jobId = ids.get(code)
+        if (jobId === undefined) throw new Error('Unable to resolve a newly reserved Export draft')
+        return [jobId, record.index, record.hawb, record.invoice, hash, source.fileName, source.sourceHash, record.data.sheetName, json, source.actor, source.actor]
+      })
+      await conn.query(ExportRecordSQL.insert(batch.length), values)
+      batch = []
+      bytes = 0
+    }
+    for (const item of items) {
+      const json = JSON.stringify(item.record.data)
+      const size = Buffer.byteLength(json, 'utf8') + Buffer.byteLength(item.record.invoice, 'utf8') + 1024
+      if (batch.length && (batch.length >= 100 || bytes + size > 1024 * 1024)) await flush()
+      batch.push({ ...item, json })
+      bytes += size
+    }
+    await flush()
+  },
+  byJob: async (jobId: number, conn?: PoolConnection): Promise<ExportRecordSnapshot | undefined> => {
+    const sql = ExportRecordSQL.byJob(!!conn)
+    const [row] = conn ? (await conn.query<(RowDataPacket & ExportRecordSnapshot)[]>(sql, [jobId]))[0]
+      : await MySQLExecute.queryParams<(RowDataPacket & ExportRecordSnapshot)[]>(sql, [jobId])
     if (!row) return undefined
     const source = typeof row.SOURCE_DATA === 'string' ? JSON.parse(row.SOURCE_DATA) : row.SOURCE_DATA
-    return { ...row, SOURCE_DATA: source, INVOICES: exportRecordInvoices(source) }
+    const invoices = exportRecordInvoices(source)
+    const additions = invoiceOverrideList(row.INVOICE_ADDITIONS)
+    const removals = invoiceOverrideList(row.INVOICE_REMOVALS)
+    return {
+      ...row, SOURCE_DATA: source, SOURCE_INVOICES: invoices,
+      INVOICE_ADDITIONS: additions, INVOICE_REMOVALS: removals,
+      INVOICES: effectiveExportInvoices(invoices, additions, removals),
+    }
+  },
+  revise: async (conn: PoolConnection, jobId: number, changes: Record<string, unknown>, actor: string): Promise<void> => {
+    const changed = await replaceActiveRecords(conn, 'MERGE_PDF_EXPORT_RECORD', ExportRecordSQL.whereJob(), [jobId], changes, actor)
+    if (changed !== 1) throw new Error('Active Export Record not found')
   },
   matching: async (identities: readonly { hawb: string }[], conn?: PoolConnection): Promise<ExistingExportRecord[]> => {
     const hawbs = [...new Set(identities.map(({ hawb }) => hawb.trim().toUpperCase()))].sort()

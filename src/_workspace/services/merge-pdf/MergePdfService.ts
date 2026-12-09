@@ -1,11 +1,44 @@
+import type {
+  MergePdfSaveEditorInput,
+  MergePdfCompleteEditorInput,
+  MergePdfSaveEditorDraftInput,
+  MergePdfNextCodeInput,
+  MergePdfBatchPagesInput,
+  MergePdfListInput,
+  MergePdfDashboardInput,
+  MergePdfDashboardStatusJobsInput,
+  MergePdfDetailInput,
+  MergePdfUpdateHawbInput,
+  MergePdfUpdateExportRecordInput,
+  MergePdfCreateInput,
+  MergePdfSaveDraftInput,
+  MergePdfDeleteDraftInput,
+  MergePdfDeleteJobInput,
+  MergePdfRestoreJobInput,
+  MergePdfCategoryPdfInput,
+  MergePdfAddDocumentInput,
+  MergePdfAddCombinedDocumentInput,
+  MergePdfUpdatePageCategoryInput,
+  MergePdfRotatePageInput,
+  MergePdfRemovePageInput,
+  MergePdfRemoveDocumentInput,
+  MergePdfUpdateEntryStatusInput,
+  MergePdfReorderInput,
+  MergePdfCompleteInput,
+  MergePdfDocumentPdfInput,
+  MergePdfOriginalDocumentInput,
+  MergePdfPagePdfInput,
+  MergePdfPublicationPdfInput,
+} from '@src/_workspace/types/merge-pdf/MergePdfInput'
 import { isExportDocument, isGeneralDocument } from './DocumentWorkflow'
 import { createHash, randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import path from 'node:path'
 import { readFile, unlink } from 'node:fs/promises'
 
 import { MySQLExecute } from '@src/businessData/dbExecute'
 import { MergePdfDataService as repo } from '@src/_workspace/services/merge-pdf/MergePdfDataService'
-import type { BatchPageAction, JobDetail, JobSummary, PageClassification } from '@src/_workspace/types/merge-pdf/MergePdf'
+import type { JobDetail, JobSummary, PageClassification } from '@src/_workspace/types/merge-pdf/MergePdf'
 
 import { extractPage, mergePages, normalizeFile, stampDocumentName, type NormalizedFile } from './PdfEngine'
 import { checkOutputDirectory, publicationDirectory, publicationSharePath, publishPdf } from './PublicationStorage'
@@ -15,11 +48,14 @@ import { removePublishedPdfs } from './PublicationDeletion'
 import { classifyCombinedPdf } from './CombinedPdfClassification'
 import { detectEntryStatus04 } from './EntryStatusDetection'
 import { detectHawb } from './HawbDetection'
-import { applyEditorChanges, type PreparedEditorChanges } from './EditorChanges'
+import { applyEditorChanges, prepareEditorUploads, type PreparedEditorChanges } from './EditorChanges'
 import { jobStampCoordinates } from './StampCoordinates'
 import { EmailDigestService } from '@src/_workspace/services/email-settings/EmailDigestService'
 import { ExportRecordDataService } from './ExportRecordDataService'
 import { exportIndex, exportPdfFileName } from './ExportPublication'
+import { effectiveExportInvoices, exportInvoiceChanges } from './ExportRecordOverrides'
+import { exportRecordKey } from './ExportRecordGrouping'
+import { getAuditEmployeeCode } from './AuditActor'
 
 export class MergePdfError extends Error {
   constructor(
@@ -196,7 +232,16 @@ const completeGeneralDocument = async (
 }
 
 export const MergePdfService = {
-  completeEditor: async (jobId: number, expectedVersion: number, changes: PreparedEditorChanges): Promise<JobDetail> => {
+  saveEditor: async (dataItem: MergePdfSaveEditorInput) => {
+    const { mode, jobId, rowVersion: expectedVersion, changes, files } = dataItem
+    const prepared = { ...changes, uploads: await prepareEditorUploads(files) }
+    return mode === 'draft'
+      ? MergePdfService.saveEditorDraft({ jobId, rowVersion: expectedVersion, changes: prepared })
+      : MergePdfService.completeEditor({ jobId, rowVersion: expectedVersion, changes: prepared })
+  },
+  completeEditor: async (dataItem: MergePdfCompleteEditorInput): Promise<JobDetail> => {
+    const { jobId, rowVersion: expectedVersion } = dataItem
+    let { changes } = dataItem
     if (isGeneralDocument()) return completeGeneralDocument(jobId, expectedVersion, changes)
     let written: { directory: string; fileName: string; original: Buffer | null } | undefined
     try {
@@ -257,7 +302,8 @@ export const MergePdfService = {
     }
     return detail(jobId)
   },
-  saveEditorDraft: async (jobId: number, expectedVersion: number, changes: PreparedEditorChanges): Promise<JobDetail> => {
+  saveEditorDraft: async (dataItem: MergePdfSaveEditorDraftInput): Promise<JobDetail> => {
+    const { jobId, rowVersion: expectedVersion, changes } = dataItem
     await MySQLExecute.withTransaction(async (conn) => {
       const job = assertEditable(await repo.lockJob(conn, jobId), expectedVersion)
       if (job.STATUS !== 'DRAFT' || job.LAST_COMPLETED_AT) throw new MergePdfError('Use Save Changes for completed documents', 409)
@@ -267,7 +313,8 @@ export const MergePdfService = {
     })
     return detail(jobId)
   },
-  nextCode: async (month?: string): Promise<string> => {
+  nextCode: async (dataItem: MergePdfNextCodeInput): Promise<string> => {
+    const { month } = dataItem
     if (isExportDocument()) throw new MergePdfError('Export indexes must be reserved from Export Record', 400)
     if (isGeneralDocument()) throw new MergePdfError('General documents do not use monthly numbering', 400)
     const prefix = prefixForMonth(month)
@@ -275,7 +322,8 @@ export const MergePdfService = {
     if (row && row.INUSE !== 1) throw new MergePdfError('Monthly file numbering is inactive. Contact your administrator.', 409)
     return prefix + String(row?.NEXT_VALUE ?? 1).padStart(2, '0')
   },
-  batchPages: async (jobId: number, expectedVersion: number, pageIds: number[], action: BatchPageAction): Promise<JobDetail> => {
+  batchPages: async (dataItem: MergePdfBatchPagesInput): Promise<JobDetail> => {
+    const { jobId, rowVersion: expectedVersion, pageIds, action } = dataItem
     if (!pageIds.length || pageIds.length > 500 || new Set(pageIds).size !== pageIds.length) throw new MergePdfError('Select distinct pages', 400)
     await MySQLExecute.withTransaction(async (conn) => {
       assertEditable(await repo.lockJob(conn, jobId), expectedVersion)
@@ -305,24 +353,25 @@ export const MergePdfService = {
     })
     return detail(jobId)
   },
-  list: async (
-    search: string,
-    status: 'ALL' | 'DRAFT' | 'COMPLETED',
-    page: number,
-    pageSize: number,
-    titleFilter: string,
-    updateByFilter: string,
-    sortBy: 'JOB_TITLE' | 'STATUS' | 'DOCUMENT_COUNT' | 'PAGE_COUNT' | 'UPDATE_DATE' | 'UPDATE_BY',
-    sortDesc: boolean,
-    includingCancelled = false,
-    createdBy = '',
-    createDateFrom: string | null = null,
-    createDateTo: string | null = null,
-    updatedBy = '',
-    updateDateFrom: string | null = null,
-    updateDateTo: string | null = null,
-    hawb = ''
-  ) => {
+  list: async (dataItem: MergePdfListInput) => {
+    const {
+      search,
+      status,
+      page,
+      pageSize,
+      titleFilter,
+      updateByFilter,
+      sortBy,
+      sortDesc,
+      includingCancelled = false,
+      createdBy = '',
+      createDateFrom = null,
+      createDateTo = null,
+      updatedBy = '',
+      updateDateFrom = null,
+      updateDateTo = null,
+      hawb = '',
+    } = dataItem
     const fetchJobs = (currentPage: number, limit: number, countTotal: boolean) =>
       repo.listJobs(
         search,
@@ -374,20 +423,18 @@ export const MergePdfService = {
     const result = await fetchJobs(page, pageSize, true)
     return addDocumentStatuses({ rows: await withHawb(result.rows), total: result.total })
   },
-  dashboard: (from: string | null, to: string | null, createdBy: string, updatedFrom: string | null, updatedTo: string | null, updatedBy: string) =>
-    repo.getDashboardSummary(from, to, createdBy, updatedFrom, updatedTo, updatedBy),
-  dashboardStatusJobs: (
-    from: string | null,
-    to: string | null,
-    createdBy: string,
-    updatedFrom: string | null,
-    updatedTo: string | null,
-    updatedBy: string,
-    status: 'DRAFT' | 'COMPLETED'
-  ) => repo.getDashboardStatusJobs(from, to, createdBy, updatedFrom, updatedTo, updatedBy, status),
-  detail,
+  dashboard: (dataItem: MergePdfDashboardInput) => {
+    const { from, to, createdBy, updatedFrom, updatedTo, updatedBy } = dataItem
+    return repo.getDashboardSummary(from, to, createdBy, updatedFrom, updatedTo, updatedBy)
+  },
+  dashboardStatusJobs: (dataItem: MergePdfDashboardStatusJobsInput) => {
+    const { from, to, createdBy, updatedFrom, updatedTo, updatedBy, status } = dataItem
+    return repo.getDashboardStatusJobs(from, to, createdBy, updatedFrom, updatedTo, updatedBy, status)
+  },
+  detail: async (dataItem: MergePdfDetailInput) => detail(dataItem.jobId),
 
-  updateHawb: async (jobId: number, expectedVersion: number, hawb: string | null): Promise<JobDetail> => {
+  updateHawb: async (dataItem: MergePdfUpdateHawbInput): Promise<JobDetail> => {
+    const { jobId, rowVersion: expectedVersion, hawb } = dataItem
     if (isExportDocument()) throw new MergePdfError('Export HAWB belongs to the imported Export Record identity', 400)
     await MySQLExecute.withTransaction(async (conn) => {
       const job = assertEditable(await repo.lockJob(conn, jobId), expectedVersion)
@@ -396,7 +443,68 @@ export const MergePdfService = {
     return detail(jobId)
   },
 
-  create: async (_title: string, reference: string | null, month?: string): Promise<JobDetail> => {
+  updateExportRecord: async (dataItem: MergePdfUpdateExportRecordInput): Promise<JobDetail> => {
+    const { jobId, rowVersion: expectedVersion, fields } = dataItem
+    if (!isExportDocument()) throw new MergePdfError('Export Record editing is available only in Export Control', 404)
+    try {
+      await MySQLExecute.withTransaction(async (conn) => {
+        const job = assertEditable(await repo.lockJob(conn, jobId), expectedVersion)
+        if (job.STATUS !== 'DRAFT') throw new MergePdfError('Only Draft Export documents can be edited', 409)
+        const record = await ExportRecordDataService.byJob(jobId, conn)
+        if (!record) throw new MergePdfError('Export Record not found', 404)
+        const previousHawb = record.HAWB_OVERRIDE ?? null
+        const hawb = fields.hawb === undefined ? previousHawb : fields.hawb === null || fields.hawb === record.SOURCE_HAWB ? null : fields.hawb
+        const previousAdditions = record.INVOICE_ADDITIONS ?? []
+        const previousRemovals = record.INVOICE_REMOVALS ?? []
+        let additions = previousAdditions
+        let removals = previousRemovals
+        if (fields.invoices === null) {
+          additions = []
+          removals = []
+        } else if (fields.invoices !== undefined) {
+          try {
+            const changes = exportInvoiceChanges(
+              record.SOURCE_INVOICES,
+              fields.invoices,
+              fields.resetInvoices ? [] : previousAdditions,
+              fields.resetInvoices ? [] : previousRemovals
+            )
+            additions = changes.additions
+            removals = changes.removals
+          } catch (error) {
+            throw new MergePdfError(error instanceof Error ? error.message : 'Invalid invoice list', 400)
+          }
+        }
+        const invoices = effectiveExportInvoices(record.SOURCE_INVOICES, additions, removals)
+        if (!invoices.length) throw new MergePdfError('At least one invoice is required', 400)
+        const summary = invoices.map((invoice) => invoice.number).join(', ')
+        if (Buffer.byteLength(summary, 'utf8') > 65535) throw new MergePdfError('Invoice list is too long', 400)
+        if (hawb === previousHawb && isDeepStrictEqual(additions, previousAdditions) && isDeepStrictEqual(removals, previousRemovals)) return
+        await ExportRecordDataService.revise(
+          conn,
+          jobId,
+          {
+            HAWB_OVERRIDE: hawb,
+            INVOICE_NO: summary,
+            INVOICE_ADDITIONS: additions.length ? JSON.stringify(additions) : null,
+            INVOICE_REMOVALS: removals.length ? JSON.stringify(removals) : null,
+            IDENTITY_SHA256: sha256(Buffer.from(exportRecordKey({ index: record.INDEX_CODE, hawb: hawb ?? record.SOURCE_HAWB }))),
+          },
+          getAuditEmployeeCode()
+        )
+        await repo.bumpJob(conn, jobId)
+      })
+    } catch (error) {
+      const code = error && typeof error === 'object' && 'code' in error ? error.code : ''
+      if (code === 'ER_DUP_ENTRY') throw new MergePdfError('Another Export document already uses this index and HAWB', 409)
+      if (code === 'ER_LOCK_DEADLOCK' || code === 'ER_LOCK_WAIT_TIMEOUT') throw new MergePdfError('Export Record changed during another update. Reload and try again', 409)
+      throw error
+    }
+    return detail(jobId)
+  },
+
+  create: async (dataItem: MergePdfCreateInput): Promise<JobDetail> => {
+    const { title: _title, reference, month } = dataItem
     if (isExportDocument()) throw new MergePdfError('Import Export Record to reserve a draft', 400)
     const jobId = await MySQLExecute.withTransaction(async (conn) => {
       const id = await repo.insertJob(conn, randomUUID(), isGeneralDocument() ? _title.trim() || 'New document' : 'New document', reference)
@@ -412,7 +520,8 @@ export const MergePdfService = {
     return detail(jobId)
   },
 
-  saveDraft: async (jobId: number, expectedVersion: number, _title: string, reference: string | null): Promise<JobDetail> => {
+  saveDraft: async (dataItem: MergePdfSaveDraftInput): Promise<JobDetail> => {
+    const { jobId, rowVersion: expectedVersion, title: _title, reference } = dataItem
     await MySQLExecute.withTransaction(async (conn) => {
       const job = assertEditable(await repo.lockJob(conn, jobId), expectedVersion)
       if (job.STATUS !== 'DRAFT' || job.LAST_COMPLETED_AT) throw new MergePdfError('Completed documents must be edited with Save Changes', 409)
@@ -432,7 +541,8 @@ export const MergePdfService = {
     return detail(jobId)
   },
 
-  deleteDraft: async (jobId: number, expectedVersion: number): Promise<{ JOB_ID: number }> => {
+  deleteDraft: async (dataItem: MergePdfDeleteDraftInput): Promise<{ JOB_ID: number }> => {
+    const { jobId, rowVersion: expectedVersion } = dataItem
     await MySQLExecute.withTransaction(async (conn) => {
       const job = assertEditable(await repo.lockJob(conn, jobId), expectedVersion)
       if (job.STATUS !== 'DRAFT' || job.LAST_COMPLETED_AT) throw new MergePdfError('Only Draft documents can be deleted', 409)
@@ -441,7 +551,8 @@ export const MergePdfService = {
     return { JOB_ID: jobId }
   },
 
-  deleteJob: async (jobId: number, expectedVersion: number): Promise<{ JOB_ID: number }> => {
+  deleteJob: async (dataItem: MergePdfDeleteJobInput): Promise<{ JOB_ID: number }> => {
+    const { jobId, rowVersion: expectedVersion } = dataItem
     let restore: (() => Promise<void>) | undefined
     try {
       await MySQLExecute.withTransaction(async (conn) => {
@@ -458,7 +569,8 @@ export const MergePdfService = {
     return { JOB_ID: jobId }
   },
 
-  restoreJob: async (jobId: number, expectedVersion: number): Promise<JobDetail> => {
+  restoreJob: async (dataItem: MergePdfRestoreJobInput): Promise<JobDetail> => {
+    const { jobId, rowVersion: expectedVersion } = dataItem
     let createdPath: string | undefined
     try {
       await MySQLExecute.withTransaction(async (conn) => {
@@ -485,7 +597,8 @@ export const MergePdfService = {
     return detail(jobId)
   },
 
-  categoryPdf: async (jobId: number, categoryId: number): Promise<Buffer> => {
+  categoryPdf: async (dataItem: MergePdfCategoryPdfInput): Promise<Buffer> => {
+    const { jobId, categoryId } = dataItem
     const current = await detail(jobId)
     const pages = current.pages.filter((page) => page.CATEGORY_ID === categoryId && page.CLASSIFICATION_SOURCE !== 'UNKNOWN')
     if (!pages.length) throw new MergePdfError('No pages for this document type', 404)
@@ -502,15 +615,8 @@ export const MergePdfService = {
     )
   },
 
-  addDocument: async (
-    jobId: number,
-    expectedVersion: number,
-    categoryId: number,
-    entryStatusCode: string | null,
-    fileName: string,
-    bytes: Buffer,
-    description: string | null = null
-  ): Promise<JobDetail> => {
+  addDocument: async (dataItem: MergePdfAddDocumentInput): Promise<JobDetail> => {
+    const { jobId, rowVersion: expectedVersion, categoryId, entryStatusCode, fileName, bytes, description = null } = dataItem
     if (!isGeneralDocument() && categoryId !== 1 && entryStatusCode) throw new MergePdfError('Status applies only to import entry', 400)
     if (fileName.length < 1 || fileName.length > 255) throw new MergePdfError('File name is too long', 400)
     let normalized: Awaited<ReturnType<typeof normalizeFile>>
@@ -523,7 +629,8 @@ export const MergePdfService = {
     return persistDocument(jobId, expectedVersion, categoryId, entryStatusCode, fileName, bytes, normalized, undefined, description)
   },
 
-  addCombinedDocument: async (jobId: number, expectedVersion: number, fileName: string, bytes: Buffer, description: string | null = null): Promise<JobDetail> => {
+  addCombinedDocument: async (dataItem: MergePdfAddCombinedDocumentInput): Promise<JobDetail> => {
+    const { jobId, rowVersion: expectedVersion, fileName, bytes, description = null } = dataItem
     if (fileName.length < 1 || fileName.length > 255) throw new MergePdfError('File name is too long', 400)
     if (path.extname(fileName).toLowerCase() !== '.pdf') throw new MergePdfError('Combined file must be a PDF', 400)
     assertEditable(await repo.getJob(jobId), expectedVersion)
@@ -538,7 +645,8 @@ export const MergePdfService = {
     return persistDocument(jobId, expectedVersion, 10, null, fileName, bytes, normalized, classifications, description)
   },
 
-  updatePageCategory: async (jobId: number, pageId: number, expectedVersion: number, categoryId: number): Promise<JobDetail> => {
+  updatePageCategory: async (dataItem: MergePdfUpdatePageCategoryInput): Promise<JobDetail> => {
+    const { jobId, pageId, rowVersion: expectedVersion, categoryId } = dataItem
     await MySQLExecute.withTransaction(async (conn) => {
       assertEditable(await repo.lockJob(conn, jobId), expectedVersion)
       if (!(await repo.getEnabledCategoryIds(conn)).has(categoryId)) throw new MergePdfError('The selected document type is no longer enabled', 400)
@@ -550,7 +658,8 @@ export const MergePdfService = {
     return detail(jobId)
   },
 
-  rotatePage: async (jobId: number, pageId: number, expectedVersion: number, delta: 90 | 270): Promise<JobDetail> => {
+  rotatePage: async (dataItem: MergePdfRotatePageInput): Promise<JobDetail> => {
+    const { jobId, pageId, rowVersion: expectedVersion, delta } = dataItem
     await MySQLExecute.withTransaction(async (conn) => {
       assertEditable(await repo.lockJob(conn, jobId), expectedVersion)
       const page = (await repo.getPages(jobId, conn)).find((current) => current.PAGE_ID === pageId)
@@ -560,7 +669,8 @@ export const MergePdfService = {
     return detail(jobId)
   },
 
-  removePage: async (jobId: number, pageId: number, expectedVersion: number): Promise<JobDetail> => {
+  removePage: async (dataItem: MergePdfRemovePageInput): Promise<JobDetail> => {
+    const { jobId, pageId, rowVersion: expectedVersion } = dataItem
     await MySQLExecute.withTransaction(async (conn) => {
       assertEditable(await repo.lockJob(conn, jobId), expectedVersion)
       const documentId = await repo.softDeletePage(conn, jobId, pageId)
@@ -579,7 +689,8 @@ export const MergePdfService = {
     return detail(jobId)
   },
 
-  removeDocument: async (jobId: number, documentId: number, expectedVersion: number): Promise<JobDetail> => {
+  removeDocument: async (dataItem: MergePdfRemoveDocumentInput): Promise<JobDetail> => {
+    const { jobId, documentId, rowVersion: expectedVersion } = dataItem
     await MySQLExecute.withTransaction(async (conn) => {
       assertEditable(await repo.lockJob(conn, jobId), expectedVersion)
       if ((await repo.softDeleteDocument(conn, jobId, documentId)) !== 1) {
@@ -596,7 +707,8 @@ export const MergePdfService = {
     return detail(jobId)
   },
 
-  updateEntryStatus: async (jobId: number, documentId: number, expectedVersion: number, statusCode: string | null): Promise<JobDetail> => {
+  updateEntryStatus: async (dataItem: MergePdfUpdateEntryStatusInput): Promise<JobDetail> => {
+    const { jobId, documentId, rowVersion: expectedVersion, statusCode } = dataItem
     await MySQLExecute.withTransaction(async (conn) => {
       assertEditable(await repo.lockJob(conn, jobId), expectedVersion)
       if ((await repo.updateEntryStatus(conn, jobId, documentId, statusCode)) !== 1) {
@@ -607,7 +719,8 @@ export const MergePdfService = {
     return detail(jobId)
   },
 
-  reorder: async (jobId: number, expectedVersion: number, pageIds: readonly number[]): Promise<JobDetail> => {
+  reorder: async (dataItem: MergePdfReorderInput): Promise<JobDetail> => {
+    const { jobId, rowVersion: expectedVersion, pageIds } = dataItem
     await MySQLExecute.withTransaction(async (conn) => {
       assertEditable(await repo.lockJob(conn, jobId), expectedVersion)
       const pages = await repo.getPages(jobId, conn)
@@ -621,7 +734,8 @@ export const MergePdfService = {
     return detail(jobId)
   },
 
-  complete: async (jobId: number, expectedVersion: number, fields?: { title: string; reference: string | null }): Promise<JobDetail> => {
+  complete: async (dataItem: MergePdfCompleteInput): Promise<JobDetail> => {
+    const { jobId, rowVersion: expectedVersion, fields } = dataItem
     if (isGeneralDocument()) return completeGeneralDocument(jobId, expectedVersion, undefined, fields)
     const current = await repo.getJob(jobId)
     if (!current) throw new MergePdfError('Job not found', 404)
@@ -706,19 +820,28 @@ export const MergePdfService = {
     return detail(jobId)
   },
 
-  documentPdf: (documentId: number): Promise<Buffer | undefined> => repo.getDocumentPdf(documentId),
-  originalDocument: (jobId: number, documentId: number) => repo.getOriginalDocument(jobId, documentId),
-  pagePdf: async (jobId: number, pageId: number, rotation?: number, deskew?: number): Promise<Buffer | undefined> => {
+  documentPdf: (dataItem: MergePdfDocumentPdfInput): Promise<Buffer | undefined> => {
+    const { documentId } = dataItem
+    return repo.getDocumentPdf(documentId)
+  },
+  originalDocument: (dataItem: MergePdfOriginalDocumentInput) => {
+    const { jobId, documentId } = dataItem
+    return repo.getOriginalDocument(jobId, documentId)
+  },
+  pagePdf: async (dataItem: MergePdfPagePdfInput): Promise<Buffer | undefined> => {
+    const { jobId, pageId, rotation, deskew } = dataItem
     const source = await repo.getPagePdfSource(jobId, pageId)
     return source ? extractPage(source.NORMALIZED_PDF_BYTES, source.SOURCE_PAGE_NUMBER, rotation ?? source.ROTATION_DEGREES, deskew ?? source.DESKEW_DEGREES) : undefined
   },
-  publicationPdf: (jobId: number, publicationId: number): Promise<{ bytes: Buffer; fileName: string } | undefined> =>
-    repo.getPublicationPdf(jobId, publicationId).then((row) =>
+  publicationPdf: (dataItem: MergePdfPublicationPdfInput): Promise<{ bytes: Buffer; fileName: string } | undefined> => {
+    const { jobId, publicationId } = dataItem
+    return repo.getPublicationPdf(jobId, publicationId).then((row) =>
       row
         ? {
             bytes: row.OUTPUT_PDF_BYTES,
             fileName: row.OUTPUT_FILE_NAME,
           }
         : undefined
-    ),
+    )
+  },
 }

@@ -1,19 +1,13 @@
+import { MergePdfModel } from '@src/_workspace/models/merge-pdf/MergePdfModel'
+import { ExportRecordModel } from '@src/_workspace/models/merge-pdf/ExportRecordModel'
 import { isGeneralDocument } from '@src/_workspace/services/merge-pdf/DocumentWorkflow'
 import type { NextFunction, Request, Response } from 'express'
+import type { ResponseI } from '@src/types/ResponseI'
 import { z } from 'zod'
-import { MergePdfError, MergePdfService } from '@src/_workspace/services/merge-pdf/MergePdfService'
-import { getPageThumbnail, renderPdfThumbnails } from '@src/_workspace/services/merge-pdf/PageThumbnail'
-import { normalizeFile, extractPage } from '@src/_workspace/services/merge-pdf/PdfEngine'
-import { prepareTiffEStamp } from '@src/_workspace/services/merge-pdf/EStampImage'
-import { classifyCombinedPdf } from '@src/_workspace/services/merge-pdf/CombinedPdfClassification'
-import { detectDocumentType } from '@src/_workspace/services/merge-pdf/DocumentTypeDetection'
-import { detectEntryStatus04 } from '@src/_workspace/services/merge-pdf/EntryStatusDetection'
-import { editorChangesSchema, prepareEditorUploads } from '@src/_workspace/services/merge-pdf/EditorChanges'
+import { MergePdfError } from '@src/_workspace/services/merge-pdf/MergePdfService'
+import { editorChangesSchema } from '@src/_workspace/services/merge-pdf/EditorChanges'
 import { AuditActorError, withAuditActor } from '@src/_workspace/services/merge-pdf/AuditActor'
-import { MergePdfDataService } from '@src/_workspace/services/merge-pdf/MergePdfDataService'
-import { availableSystemIndexFonts } from '@src/_workspace/services/merge-pdf/SystemIndexFonts'
-import { ExportRecordImportError, ExportRecordImportService } from '@src/_workspace/services/merge-pdf/ExportRecordImportService'
-import { mapDetectedCategory } from '@src/_workspace/services/merge-pdf/ExportDocumentTypes'
+import { ExportRecordImportError } from '@src/_workspace/services/merge-pdf/ExportRecordImportService'
 import {
   id,
   version,
@@ -31,6 +25,7 @@ import {
   entryStatusFields,
   categoryIdField,
   hawbFields,
+  exportRecordEditFields,
 } from '@src/_workspace/routes/merge-pdf/MergePdfValidation'
 
 const respond = (res: Response, result: unknown, method: string, status = 200, total?: number): void => {
@@ -40,7 +35,7 @@ const respond = (res: Response, result: unknown, method: string, status = 200, t
     ResultOnDb: Array.isArray(result) ? result : [result],
     MethodOnDb: method,
     TotalCountOnDb: total ?? (Array.isArray(result) ? result.length : 1),
-  })
+  } satisfies ResponseI)
 }
 
 type Handler = (req: Request, res: Response) => Promise<void>
@@ -111,19 +106,19 @@ const safe =
 export const MergePdfController = {
   previewExportRecord: safe('Preview Export Record', async (req, res) => {
     if (!req.file) throw new ExportRecordImportError('Select an Export Record workbook')
-    respond(res, await ExportRecordImportService.preview(req.file.originalname, req.file.buffer), 'Preview Export Record')
+    respond(res, await ExportRecordModel.preview({ fileName: req.file.originalname, bytes: req.file.buffer }), 'Preview Export Record')
   }),
   importExportRecord: safe('Import Export Record', async (req, res) => {
     if (!req.file) throw new ExportRecordImportError('Select an Export Record workbook')
     const updateExistingDrafts = z.enum(['true', 'false']).default('false').parse(req.body.updateExistingDrafts) === 'true'
-    respond(res, await ExportRecordImportService.import(req.file.originalname, req.file.buffer, updateExistingDrafts), 'Import Export Record')
+    respond(res, await ExportRecordModel.import({ fileName: req.file.originalname, bytes: req.file.buffer, updateExistingDrafts }), 'Import Export Record')
   }),
   systemIndexFonts: safe('List system index fonts', async (_req, res) => {
-    respond(res, await availableSystemIndexFonts(), 'List system index fonts')
+    respond(res, await MergePdfModel.systemIndexFonts(), 'List system index fonts')
   }),
   prepareEStampImage: safe('Prepare E-stamp image', async (req, res) => {
     if (!req.file) throw new Error('Select a TIFF image')
-    respond(res, await prepareTiffEStamp(req.file.originalname, req.file.buffer), 'Prepare E-stamp image')
+    respond(res, await MergePdfModel.prepareEStampImage({ fileName: req.file.originalname, bytes: req.file.buffer }), 'Prepare E-stamp image')
   }),
   detectDocumentType: async (req: Request, res: Response) => {
     if (!req.file) {
@@ -135,42 +130,19 @@ export const MergePdfController = {
       return
     }
     const name = typeof req.body.fileName === 'string' ? req.body.fileName : req.file.originalname
-    respond(res, await detectDocumentType(name, req.file.buffer), 'Detect document type')
+    respond(res, await MergePdfModel.detectDocumentType({ fileName: name, bytes: req.file.buffer }), 'Detect document type')
   },
   prepareFile: async (req: Request, res: Response) => {
     try {
       if (!req.file) throw new Error('Select a file')
-      const general = isGeneralDocument()
-      const combined = !general && req.body.combined === 'true'
-      if (combined && !req.file.originalname.toLowerCase().endsWith('.pdf')) throw new Error('Combined file must be a PDF')
-      const normalized = await normalizeFile(req.file.originalname, req.file.buffer)
-      const enabled = general ? new Set([10]) : await MergePdfDataService.getEnabledCategoryIds()
-      const categoryId = general || combined ? 10 : categoryIdField.default(10).parse(req.body.categoryId)
-      if (!enabled.has(categoryId)) throw new Error('The selected document type is no longer enabled')
-      let classifications = combined ? await classifyCombinedPdf(normalized.pdfBytes, normalized.pageCount, enabled, req.file.originalname) : null
-      const ids = !general && req.body.detectExcelPages === 'true' ? await MergePdfDataService.getDetectionCategoryMap() : undefined
-      const excelPages = normalized.pageClassifications?.map((page) => mapDetectedCategory(page, ids))
-      if (!general && req.body.detectExcelPages === 'true' && excelPages?.some((page) => page.source === 'AUTO_TEXT' && enabled.has(page.categoryId))) {
-        classifications = excelPages.map((page) => (enabled.has(page.categoryId) ? page : { categoryId: 10, source: 'UNKNOWN', confidence: null }))
-      }
-      const entryPages = Array.from({ length: normalized.pageCount }, (_, index) => index + 1).filter((number) => (classifications?.[number - 1].categoryId ?? categoryId) === 1)
-      const confirmed = !general && normalized.sourceType === 'PDF' && (await detectEntryStatus04(normalized.pdfBytes, entryPages))
-      const images = await renderPdfThumbnails(normalized.pdfBytes, normalized.pageCount)
-      res.json({
-        Status: true,
-        Message: 'Prepared',
-        ResultOnDb: [
-          {
-            sourceType: normalized.sourceType,
-            pageCount: normalized.pageCount,
-            pdf: normalized.pdfBytes.toString('base64'),
-            thumbnails: images.map((image) => image.toString('base64')),
-            classifications,
-            entryStatusCode: confirmed ? '04' : null,
-            entryStatusSource: confirmed ? 'DOCUMENT' : null,
-          },
-        ],
+      const result = await MergePdfModel.prepareFile({
+        fileName: req.file.originalname,
+        bytes: req.file.buffer,
+        combined: req.body.combined === 'true',
+        categoryId: isGeneralDocument() || req.body.combined === 'true' ? 10 : categoryIdField.default(10).parse(req.body.categoryId),
+        detectExcelPages: req.body.detectExcelPages === 'true',
       })
+      res.json({ Status: true, Message: 'Prepared', ResultOnDb: [result] })
     } catch (error) {
       res.status(400).json({ Status: false, Message: error instanceof Error ? error.message : 'Invalid file' })
     }
@@ -178,15 +150,15 @@ export const MergePdfController = {
   preparedPagePreview: async (req: Request, res: Response) => {
     try {
       if (!req.file) throw new Error('Select a PDF')
-      const bytes = await extractPage(
-        req.file.buffer,
-        z.coerce.number().int().positive().parse(req.body.page),
-        z.coerce
+      const bytes = await MergePdfModel.preparedPagePreview({
+        bytes: req.file.buffer,
+        page: z.coerce.number().int().positive().parse(req.body.page),
+        rotation: z.coerce
           .number()
           .pipe(z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]))
           .parse(req.body.rotation),
-        z.coerce.number().min(-15).max(15).default(0).parse(req.body.deskew)
-      )
+        deskew: z.coerce.number().min(-15).max(15).default(0).parse(req.body.deskew),
+      })
       res.type('pdf').send(bytes)
     } catch {
       res.status(400).json({ Status: false, Message: 'Invalid page preview' })
@@ -195,10 +167,13 @@ export const MergePdfController = {
   saveEditor: safe('Save editor changes', async (req, res) => {
     const mode = z.enum(['draft', 'complete']).parse(req.params.mode)
     const payload = z.object({ rowVersion: version, changes: editorChangesSchema }).parse(JSON.parse(req.body.payload))
-    const changes = { ...payload.changes, uploads: await prepareEditorUploads((req.files ?? []) as Express.Multer.File[]) }
-    const jobId = id.parse(req.params.jobId)
-    const result =
-      mode === 'draft' ? await MergePdfService.saveEditorDraft(jobId, payload.rowVersion, changes) : await MergePdfService.completeEditor(jobId, payload.rowVersion, changes)
+    const result = await MergePdfModel.saveEditor({
+      mode,
+      jobId: id.parse(req.params.jobId),
+      rowVersion: payload.rowVersion,
+      changes: payload.changes,
+      files: (req.files ?? []) as Express.Multer.File[],
+    })
     respond(res, result, 'Save editor changes')
   }),
   search: safe('List Merge PDF jobs', async (req, res) => {
@@ -230,24 +205,24 @@ export const MergePdfController = {
         path: ['updateDateTo'],
       })
       .parse(req.body)
-    const result = await MergePdfService.list(
-      filters.search.trim(),
-      filters.status,
-      filters.page,
-      filters.pageSize,
-      filters.titleFilter.trim(),
-      filters.updateByFilter.trim(),
-      filters.sortBy,
-      filters.sortDesc,
-      filters.includingCancelled,
-      filters.createdBy.trim(),
-      filters.createDateFrom,
-      filters.createDateTo,
-      filters.updatedBy.trim(),
-      filters.updateDateFrom,
-      filters.updateDateTo,
-      filters.hawb
-    )
+    const result = await MergePdfModel.list({
+      search: filters.search.trim(),
+      status: filters.status,
+      page: filters.page,
+      pageSize: filters.pageSize,
+      titleFilter: filters.titleFilter.trim(),
+      updateByFilter: filters.updateByFilter.trim(),
+      sortBy: filters.sortBy,
+      sortDesc: filters.sortDesc,
+      includingCancelled: filters.includingCancelled,
+      createdBy: filters.createdBy.trim(),
+      createDateFrom: filters.createDateFrom,
+      createDateTo: filters.createDateTo,
+      updatedBy: filters.updatedBy.trim(),
+      updateDateFrom: filters.updateDateFrom,
+      updateDateTo: filters.updateDateTo,
+      hawb: filters.hawb,
+    })
     respond(res, result.rows, 'List Merge PDF jobs', 200, result.total)
   }),
   dashboard: safe('Load Combination dashboard', async (req, res) => {
@@ -269,7 +244,7 @@ export const MergePdfController = {
         }
       })
       .parse(req.body)
-    respond(res, await MergePdfService.dashboard(from, to, createdBy.trim(), updatedFrom, updatedTo, updatedBy.trim()), 'Load Combination dashboard')
+    respond(res, await MergePdfModel.dashboard({ from, to, createdBy: createdBy.trim(), updatedFrom, updatedTo, updatedBy: updatedBy.trim() }), 'Load Combination dashboard')
   }),
   dashboardStatusJobs: safe('Load Combination status documents', async (req, res) => {
     const { from, to, createdBy, updatedFrom, updatedTo, updatedBy, status } = dateRangeFilters
@@ -291,11 +266,15 @@ export const MergePdfController = {
         }
       })
       .parse(req.body)
-    respond(res, await MergePdfService.dashboardStatusJobs(from, to, createdBy.trim(), updatedFrom, updatedTo, updatedBy.trim(), status), 'Load Combination status documents')
+    respond(
+      res,
+      await MergePdfModel.dashboardStatusJobs({ from, to, createdBy: createdBy.trim(), updatedFrom, updatedTo, updatedBy: updatedBy.trim(), status }),
+      'Load Combination status documents'
+    )
   }),
   create: safe('Create Merge PDF job', async (req, res) => {
     const fields = jobFields.parse(req.body)
-    respond(res, await MergePdfService.create(fields.title, fields.reference, fields.month), 'Create Merge PDF job', 201)
+    respond(res, await MergePdfModel.create({ title: fields.title, reference: fields.reference, month: fields.month }), 'Create Merge PDF job', 201)
   }),
   nextCode: safe('Preview next document code', async (req, res) => {
     const month = z
@@ -303,43 +282,55 @@ export const MergePdfController = {
       .regex(/^\d{4}-(0[1-9]|1[0-2])$/)
       .optional()
       .parse(req.body?.month)
-    respond(res, { code: await MergePdfService.nextCode(month) }, 'Preview next document code')
+    respond(res, { code: await MergePdfModel.nextCode({ month }) }, 'Preview next document code')
   }),
   batchPages: safe('Update selected pages', async (req, res) => {
     const fields = batchFields.parse(req.body)
-    respond(res, await MergePdfService.batchPages(id.parse(req.params.jobId), fields.rowVersion, fields.pageIds, fields.action), 'Update selected pages')
+    respond(
+      res,
+      await MergePdfModel.batchPages({ jobId: id.parse(req.params.jobId), rowVersion: fields.rowVersion, pageIds: fields.pageIds, action: fields.action }),
+      'Update selected pages'
+    )
   }),
   detail: safe('View Merge PDF job', async (req, res) => {
-    respond(res, await MergePdfService.detail(id.parse(req.params.jobId)), 'View Merge PDF job')
+    respond(res, await MergePdfModel.detail({ jobId: id.parse(req.params.jobId) }), 'View Merge PDF job')
   }),
   updateHawb: safe('Update HAWB', async (req, res) => {
     const fields = hawbFields.parse(req.body)
-    respond(res, await MergePdfService.updateHawb(id.parse(req.params.jobId), fields.rowVersion, fields.hawb), 'Update HAWB')
+    respond(res, await MergePdfModel.updateHawb({ jobId: id.parse(req.params.jobId), rowVersion: fields.rowVersion, hawb: fields.hawb }), 'Update HAWB')
+  }),
+  updateExportRecord: safe('Update Export Record', async (req, res) => {
+    const fields = exportRecordEditFields.parse(req.body)
+    respond(res, await MergePdfModel.updateExportRecord({ jobId: id.parse(req.params.jobId), rowVersion: fields.rowVersion, fields }), 'Update Export Record')
   }),
   saveDraft: safe('Save Merge PDF draft', async (req, res) => {
     const fields = editFields.parse(req.body)
-    respond(res, await MergePdfService.saveDraft(id.parse(req.params.jobId), fields.rowVersion, fields.title, fields.reference), 'Save Merge PDF draft')
+    respond(
+      res,
+      await MergePdfModel.saveDraft({ jobId: id.parse(req.params.jobId), rowVersion: fields.rowVersion, title: fields.title, reference: fields.reference }),
+      'Save Merge PDF draft'
+    )
   }),
   deleteDraft: safe('Delete Merge PDF draft', async (req, res) => {
     const fields = versionFields.parse(req.body)
-    respond(res, await MergePdfService.deleteDraft(id.parse(req.params.jobId), fields.rowVersion), 'Delete Merge PDF draft')
+    respond(res, await MergePdfModel.deleteDraft({ jobId: id.parse(req.params.jobId), rowVersion: fields.rowVersion }), 'Delete Merge PDF draft')
   }),
   deleteJob: safe('Delete Merge PDF job', async (req, res) => {
     const fields = versionFields.parse(req.body)
-    respond(res, await MergePdfService.deleteJob(id.parse(req.params.jobId), fields.rowVersion), 'Delete Merge PDF job')
+    respond(res, await MergePdfModel.deleteJob({ jobId: id.parse(req.params.jobId), rowVersion: fields.rowVersion }), 'Delete Merge PDF job')
   }),
   restoreJob: safe('Restore Merge PDF job', async (req, res) => {
     const fields = versionFields.parse(req.body)
-    respond(res, await MergePdfService.restoreJob(id.parse(req.params.jobId), fields.rowVersion), 'Restore Merge PDF job')
+    respond(res, await MergePdfModel.restoreJob({ jobId: id.parse(req.params.jobId), rowVersion: fields.rowVersion }), 'Restore Merge PDF job')
   }),
   previewCategory: safe('Preview document category', async (req, res) => {
     const categoryId = categoryIdField.parse(req.params.categoryId)
-    const bytes = await MergePdfService.categoryPdf(id.parse(req.params.jobId), categoryId)
+    const bytes = await MergePdfModel.categoryPdf({ jobId: id.parse(req.params.jobId), categoryId })
     res.type('pdf').setHeader('Content-Disposition', 'inline; filename="document.pdf"')
     res.send(bytes)
   }),
   downloadSource: safe('Download source document', async (req, res) => {
-    const file = await MergePdfService.originalDocument(id.parse(req.params.jobId), id.parse(req.params.documentId))
+    const file = await MergePdfModel.originalDocument({ jobId: id.parse(req.params.jobId), documentId: id.parse(req.params.documentId) })
     if (!file) throw new MergePdfError('Source document not found', 404)
     res.setHeader('Content-Type', 'application/octet-stream')
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(file.ORIGINAL_FILE_NAME)}`)
@@ -351,15 +342,15 @@ export const MergePdfController = {
     const fields = uploadFields.parse(isGeneralDocument() ? { ...req.body, categoryId: 10, entryStatusCode: undefined } : req.body)
     respond(
       res,
-      await MergePdfService.addDocument(
-        id.parse(req.params.jobId),
-        fields.rowVersion,
-        fields.categoryId,
-        fields.entryStatusCode ?? null,
-        req.file.originalname,
-        req.file.buffer,
-        fields.description ?? null
-      ),
+      await MergePdfModel.addDocument({
+        jobId: id.parse(req.params.jobId),
+        rowVersion: fields.rowVersion,
+        categoryId: fields.categoryId,
+        entryStatusCode: fields.entryStatusCode ?? null,
+        fileName: req.file.originalname,
+        bytes: req.file.buffer,
+        description: fields.description ?? null,
+      }),
       'Upload Merge PDF document',
       201
     )
@@ -369,69 +360,97 @@ export const MergePdfController = {
     const fields = combinedUploadFields.parse(req.body)
     respond(
       res,
-      await MergePdfService.addCombinedDocument(id.parse(req.params.jobId), fields.rowVersion, req.file.originalname, req.file.buffer, fields.description ?? null),
+      await MergePdfModel.addCombinedDocument({
+        jobId: id.parse(req.params.jobId),
+        rowVersion: fields.rowVersion,
+        fileName: req.file.originalname,
+        bytes: req.file.buffer,
+        description: fields.description ?? null,
+      }),
       'Upload combined Merge PDF document',
       201
     )
   }),
   updatePageCategory: safe('Classify Merge PDF page', async (req, res) => {
     const fields = pageCategoryFields.parse(req.body)
-    respond(res, await MergePdfService.updatePageCategory(id.parse(req.params.jobId), id.parse(req.params.pageId), fields.rowVersion, fields.categoryId), 'Classify Merge PDF page')
+    respond(
+      res,
+      await MergePdfModel.updatePageCategory({
+        jobId: id.parse(req.params.jobId),
+        pageId: id.parse(req.params.pageId),
+        rowVersion: fields.rowVersion,
+        categoryId: fields.categoryId,
+      }),
+      'Classify Merge PDF page'
+    )
   }),
   rotatePage: safe('Rotate Merge PDF page', async (req, res) => {
     const fields = pageRotationFields.parse(req.body)
-    respond(res, await MergePdfService.rotatePage(id.parse(req.params.jobId), id.parse(req.params.pageId), fields.rowVersion, fields.delta), 'Rotate Merge PDF page')
+    respond(
+      res,
+      await MergePdfModel.rotatePage({ jobId: id.parse(req.params.jobId), pageId: id.parse(req.params.pageId), rowVersion: fields.rowVersion, delta: fields.delta }),
+      'Rotate Merge PDF page'
+    )
   }),
   removePage: safe('Remove Merge PDF page', async (req, res) => {
     const fields = versionFields.parse(req.body)
-    respond(res, await MergePdfService.removePage(id.parse(req.params.jobId), id.parse(req.params.pageId), fields.rowVersion), 'Remove Merge PDF page')
+    respond(res, await MergePdfModel.removePage({ jobId: id.parse(req.params.jobId), pageId: id.parse(req.params.pageId), rowVersion: fields.rowVersion }), 'Remove Merge PDF page')
   }),
   removeDocument: safe('Remove Merge PDF document', async (req, res) => {
     const fields = versionFields.parse(req.body)
-    respond(res, await MergePdfService.removeDocument(id.parse(req.params.jobId), id.parse(req.params.documentId), fields.rowVersion), 'Remove Merge PDF document')
+    respond(
+      res,
+      await MergePdfModel.removeDocument({ jobId: id.parse(req.params.jobId), documentId: id.parse(req.params.documentId), rowVersion: fields.rowVersion }),
+      'Remove Merge PDF document'
+    )
   }),
   updateEntryStatus: safe('Update import entry status', async (req, res) => {
     const fields = entryStatusFields.parse(req.body)
     respond(
       res,
-      await MergePdfService.updateEntryStatus(id.parse(req.params.jobId), id.parse(req.params.documentId), fields.rowVersion, fields.statusCode),
+      await MergePdfModel.updateEntryStatus({
+        jobId: id.parse(req.params.jobId),
+        documentId: id.parse(req.params.documentId),
+        rowVersion: fields.rowVersion,
+        statusCode: fields.statusCode,
+      }),
       'Update import entry status'
     )
   }),
   reorderPages: safe('Reorder Merge PDF pages', async (req, res) => {
     const fields = reorderFields.parse(req.body)
-    respond(res, await MergePdfService.reorder(id.parse(req.params.jobId), fields.rowVersion, fields.pageIds), 'Reorder Merge PDF pages')
+    respond(res, await MergePdfModel.reorder({ jobId: id.parse(req.params.jobId), rowVersion: fields.rowVersion, pageIds: fields.pageIds }), 'Reorder Merge PDF pages')
   }),
   complete: safe('Complete Merge PDF job', async (req, res) => {
     const fields = completeFields.parse(req.body)
-    respond(res, await MergePdfService.complete(id.parse(req.params.jobId), fields.rowVersion, fields.fields), 'Complete Merge PDF job')
+    respond(res, await MergePdfModel.complete({ jobId: id.parse(req.params.jobId), rowVersion: fields.rowVersion, fields: fields.fields }), 'Complete Merge PDF job')
   }),
   previewDocument: safe('Preview Merge PDF document', async (req, res) => {
-    const bytes = await MergePdfService.documentPdf(id.parse(req.params.documentId))
+    const bytes = await MergePdfModel.documentPdf({ documentId: id.parse(req.params.documentId) })
     if (!bytes) throw new MergePdfError('Document not found', 404)
     res.type('pdf').setHeader('Content-Disposition', 'inline; filename="preview.pdf"')
     res.send(bytes)
   }),
   previewPage: safe('Preview Merge PDF page', async (req, res) => {
-    const bytes = await MergePdfService.pagePdf(
-      id.parse(req.params.jobId),
-      id.parse(req.params.pageId),
-      previewRotation.parse(req.body?.rotation),
-      z.number().min(-15).max(15).optional().parse(req.body?.deskew)
-    )
+    const bytes = await MergePdfModel.pagePdf({
+      jobId: id.parse(req.params.jobId),
+      pageId: id.parse(req.params.pageId),
+      rotation: previewRotation.parse(req.body?.rotation),
+      deskew: z.number().min(-15).max(15).optional().parse(req.body?.deskew),
+    })
     if (!bytes) throw new MergePdfError('Page not found', 404)
     res.type('pdf').setHeader('Content-Disposition', 'inline; filename="page.pdf"')
     res.setHeader('Cache-Control', 'private, max-age=300')
     res.send(bytes)
   }),
   thumbnail: safe('Thumbnail Merge PDF page', async (req, res) => {
-    const bytes = await getPageThumbnail(id.parse(req.params.jobId), id.parse(req.params.pageId), previewRotation.parse(req.body?.rotation))
+    const bytes = await MergePdfModel.thumbnail({ jobId: id.parse(req.params.jobId), pageId: id.parse(req.params.pageId), rotation: previewRotation.parse(req.body?.rotation) })
     if (!bytes) throw new MergePdfError('Page not found', 404)
     res.type('png').setHeader('Cache-Control', 'private, max-age=300')
     res.send(bytes)
   }),
   downloadPublication: safe('Download merged PDF', async (req, res) => {
-    const result = await MergePdfService.publicationPdf(id.parse(req.params.jobId), id.parse(req.params.publicationId))
+    const result = await MergePdfModel.publicationPdf({ jobId: id.parse(req.params.jobId), publicationId: id.parse(req.params.publicationId) })
     if (!result) throw new MergePdfError('Merged PDF not found', 404)
     res.type('pdf').setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(result.fileName)}`)
     res.send(result.bytes)
