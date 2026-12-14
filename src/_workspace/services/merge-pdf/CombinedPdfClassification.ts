@@ -1,7 +1,7 @@
 import type { PageClassification } from '@src/_workspace/types/merge-pdf/MergePdf'
 
 import { loadPdfJs } from './PdfJs'
-import { isExportDocument } from './DocumentWorkflow'
+import { isExportFamily } from './DocumentWorkflow'
 import { detectExportFileName, mapDetectedCategory } from './ExportDocumentTypes'
 import { MergePdfDataService } from './MergePdfDataService'
 
@@ -45,7 +45,7 @@ export const classifyDocumentHeadings = (lines: readonly string[], continuation?
       .trim()
       .toUpperCase()
     const thaiBaseText = text.replace(/[\uE000-\uF8FF]/g, '').replace(/[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]/g, '')
-    for (const heading of isExportDocument() ? exportHeadings : headings) {
+    for (const heading of isExportFamily() ? exportHeadings : headings) {
       if (heading.pattern.test(text) || heading.pattern.test(thaiBaseText)) matches.add(heading.categoryId)
     }
   }
@@ -116,7 +116,7 @@ export const classifyCombinedPdfWithText = async (
 export const classifyCombinedPdf = async (bytes: Buffer, pageCount: number, enabled: ReadonlySet<number>, fileName?: string): Promise<PageClassification[]> => {
   const ids = await MergePdfDataService.getDetectionCategoryMap()
   const classified = await classifyCombinedPdfWithText(bytes, pageCount, ids)
-  const named = isExportDocument() && !classified.hasExtractableText && fileName ? mapDetectedCategory(detectExportFileName(fileName), ids) : undefined
+  const named = isExportFamily() && !classified.hasExtractableText && fileName ? mapDetectedCategory(detectExportFileName(fileName), ids) : undefined
   return classified.pages.map((page) => {
     const selected = named?.source === 'FILENAME' ? named : page
     return enabled.has(selected.categoryId) ? selected : unknown()

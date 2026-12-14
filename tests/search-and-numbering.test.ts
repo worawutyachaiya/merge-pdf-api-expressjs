@@ -9,7 +9,15 @@ import { findDeclarationNumber } from '../src/_workspace/services/merge-pdf/Decl
 import { MergePdfSQL } from '../src/_workspace/sql/merge-pdf/MergePdfSQL'
 import { MergePdfDataService as repo } from '../src/_workspace/services/merge-pdf/MergePdfDataService'
 import { MySQLExecute } from '../src/businessData/dbExecute'
-import { withDocumentWorkflow } from '../src/_workspace/services/merge-pdf/DocumentWorkflow'
+import {
+  categoryWorkflow,
+  isExportDocument,
+  isExportFamily,
+  requiredCategoryCodes,
+  requiresEntryStatus04,
+  sendsEmailDigest,
+  withDocumentWorkflow,
+} from '../src/_workspace/services/merge-pdf/DocumentWorkflow'
 import { withAuditActor } from '../src/_workspace/services/merge-pdf/AuditActor'
 import { RecordRevisionSQL } from '../src/_workspace/sql/merge-pdf/RecordRevisionSQL'
 
@@ -110,4 +118,54 @@ test('reads the 14-character customs declaration number in any printed form', ()
   assert.equal(findDeclarationNumber(['*A0071691212345*']), 'A0071691212345')
   // Tax IDs, invoice numbers, reference numbers and invalid months are not declarations.
   assert.equal(findDeclarationNumber(['0105544014620 00000', '132013700', 'PPLA200076879', 'A0070691310159', 'XA0070690910159']), null)
+})
+
+test('Export Document and Domestics number per year with their own prefixes', () => {
+  withDocumentWorkflow('EXPORT_DOCUMENT', () => {
+    assert.equal(getImportPrefix(new Date('2026-06-01T00:00:00Z')), 'ED26-')
+    assert.equal(prefixForYear('2027'), 'ED27-')
+    assert.ok(isImportCode('ED26-0001'))
+    assert.ok(!isImportCode('D26-0001'))
+    assert.ok(!isImportCode('I26-0001'))
+  })
+  withDocumentWorkflow('EXPORT_DOMESTIC', () => {
+    assert.equal(prefixForYear('2026'), 'D26-')
+    assert.ok(isImportCode('D26-0001'))
+    assert.ok(!isImportCode('ED26-0001'))
+  })
+  assert.ok(isImportCode('I26-0001'), 'Import is unchanged')
+  const title = MergePdfSQL.listJobs('UPDATE_DATE', true)
+  assert.match(title, /'EXPORT_DOCUMENT' AND J\.MERGE_PDF_JOB_CODE REGEXP '\^ED/)
+  assert.match(title, /'EXPORT_DOMESTIC' AND J\.MERGE_PDF_JOB_CODE REGEXP '\^D/)
+})
+
+test('Export Document and Domestics use Export types without Oversea-only rules', () => {
+  const rules = (workflow: Parameters<typeof withDocumentWorkflow>[0]) =>
+    withDocumentWorkflow(workflow, () => ({
+      category: categoryWorkflow(),
+      oversea: isExportDocument(),
+      family: isExportFamily(),
+      required: requiredCategoryCodes(),
+      status04: requiresEntryStatus04(),
+      email: sendsEmailDigest(),
+    }))
+  assert.deepEqual(rules('EXPORT_DOCUMENT'), { category: 'EXPORT', oversea: false, family: true, required: ['HAWB_AWB'], status04: false, email: false })
+  assert.deepEqual(rules('EXPORT_DOMESTIC'), { category: 'EXPORT', oversea: false, family: true, required: [], status04: false, email: false })
+  assert.deepEqual(rules('EXPORT'), { category: 'EXPORT', oversea: true, family: true, required: undefined, status04: true, email: false })
+  assert.deepEqual(rules('COMBINATION'), { category: 'COMBINATION', oversea: false, family: false, required: undefined, status04: true, email: true })
+})
+
+test('Export Document requires only an enabled HAWB type; Domestics requires none', async () => {
+  const categories = [
+    { CATEGORY_ID: 1, CATEGORY_CODE: 'EXPORT_ENTRY' },
+    { CATEGORY_ID: 4, CATEGORY_CODE: 'HAWB_AWB' },
+    { CATEGORY_ID: 10, CATEGORY_CODE: 'OTHER' },
+  ]
+  const queries: string[] = []
+  const conn = { query: async (sql: string) => (queries.push(sql), [categories]) } as unknown as PoolConnection
+  assert.deepEqual(await withDocumentWorkflow('EXPORT_DOCUMENT', () => repo.getRequiredCategoryIds(conn)), [4])
+  assert.match(queries[0], /WORKFLOW = 'EXPORT'/)
+  assert.doesNotMatch(queries[0], /REQUIRED_FOR_COMPLETE/, 'the Oversea required flags are ignored')
+  assert.deepEqual(await withDocumentWorkflow('EXPORT_DOMESTIC', () => repo.getRequiredCategoryIds(conn)), [])
+  assert.equal(queries.length, 1, 'Domestics needs no query')
 })

@@ -1,4 +1,4 @@
-# Merge PDF setup
+# IMEX Connex (Merge PDF) setup
 
 ## Backend code pattern
 
@@ -346,6 +346,26 @@ user's request. Environment labels/modes still correspond to their files. `MERGE
 required; the output location is not hardcoded in the storage service. All modes currently share the same
 Merge PDF database and output folder.
 
+
+## Export Documents: Oversea, Document and Domestics
+
+Export Documents is a parent menu (Security Center menu 799) with three pages:
+
+| Menu | ID | API root | Workflow | Numbering |
+|---|---|---|---|---|
+| Oversea | 802 | `/export-control/combination` | `EXPORT` | Reserved from Export Record (E26-0001) |
+| Document | 803 | `/export-control/document` | `EXPORT_DOCUMENT` | Add New, annual ED26-0001 |
+| Domestics | 804 | `/export-control/domestics` | `EXPORT_DOMESTIC` | Add New, annual D26-0001 |
+
+Document and Domestics use the six Export document types, shared with Oversea and edited only in
+Export Settings. Their required types are fixed in code (`DocumentWorkflow.ts`): Document requires
+HAWB, Domestics requires none. Neither checks ใบขน status 04, and neither joins the daily accounting email.
+Otherwise they work like Import Documents (Add New with document year, editable HAWB, Save & Complete).
+Export Record, the declaration number and the MER No./Invoice Date filters remain Oversea only.
+ED and D numbers use their own MERGE_PDF_FILE_SEQUENCE rows (`ED26-`, `D26-`), created on first use.
+
+Apply `src/_workspace/sql/merge-pdf/migrations/20261215_add_export_document_domestics.sql` once before
+deploying: it adds the two workflows to `CK_MERGE_PDF_JOB_WORKFLOW`.
 ## General Documents
 
 The General Documents menu uses Security Center MENU_ID 797 and frontend route

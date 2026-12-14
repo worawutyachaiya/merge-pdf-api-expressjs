@@ -56,7 +56,7 @@ export const sendDigestEmail = async (recipient: DigestRecipientRow, items: Dige
   const form = new FormData()
   form.set('To', recipient.RECIPIENT_EMAIL)
   form.set('CC', '')
-  form.set('Subject', `[Merge PDF] เอกสารใบขนขาเข้า / Import PDFs - ${submissionDate}`)
+  form.set('Subject', `[IMEX Connex] เอกสารใบขนขาเข้า / Import PDFs - ${submissionDate}`)
   form.set(
     'BodyHtml',
     `<div style="margin:0;background:#f5f6f7;padding:24px 12px;font-family:Arial,'Leelawadee UI',Tahoma,sans-serif;color:#24292f">

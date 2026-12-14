@@ -1,14 +1,14 @@
 import * as XLSX from 'xlsx'
 import type { PageClassification } from '@src/_workspace/types/merge-pdf/MergePdf'
 import { classifyCombinedPdfWithText, classifyDocumentHeadings } from './CombinedPdfClassification'
-import { isExportDocument } from './DocumentWorkflow'
+import { isExportFamily } from './DocumentWorkflow'
 import { detectExportFileName, mapDetectedCategory } from './ExportDocumentTypes'
 import { MergePdfDataService } from './MergePdfDataService'
 
 const other = (): PageClassification => ({ categoryId: 10, source: 'UNKNOWN', confidence: null })
 
 export const detectDocumentFileName = (fileName: string): PageClassification => {
-  if (isExportDocument()) return detectExportFileName(fileName)
+  if (isExportFamily()) return detectExportFileName(fileName)
   const name = fileName
     .split(/[\\/]/)
     .pop()!

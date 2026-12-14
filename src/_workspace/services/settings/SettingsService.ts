@@ -1,6 +1,7 @@
 import type { SettingsSaveDocumentOrderInput } from '@src/_workspace/types/settings/SettingsInput'
 import { MySQLExecute } from '@src/businessData/dbExecute'
 import { getAuditEmployeeCode } from '@src/_workspace/services/merge-pdf/AuditActor'
+import { requiredCategoryCodes } from '@src/_workspace/services/merge-pdf/DocumentWorkflow'
 import { replaceActiveRecords } from '@src/_workspace/services/merge-pdf/RecordRevisionService'
 import { revisionSql } from '@src/_workspace/sql/merge-pdf/RecordRevisionSQL'
 import { SettingsSQL } from '@src/_workspace/sql/settings/SettingsSQL'
@@ -10,7 +11,13 @@ import { z } from 'zod'
 export class SettingsConflictError extends Error {}
 
 export const SettingsService = {
-  documentOrder: (): Promise<DocumentOrderRow[]> => MySQLExecute.queryParams<DocumentOrderRow[]>(SettingsSQL.documentOrder()),
+  // Export Document / Domestics read the Oversea types with their own fixed required rule.
+  documentOrder: async (): Promise<DocumentOrderRow[]> => {
+    const rows = await MySQLExecute.queryParams<DocumentOrderRow[]>(SettingsSQL.documentOrder())
+    const codes = requiredCategoryCodes()
+    if (!codes) return rows
+    return rows.map((row) => Object.assign(row, { REQUIRED_FOR_COMPLETE: row.CATEGORY_CODE && codes.includes(row.CATEGORY_CODE) ? 1 : 0 }))
+  },
   saveDocumentOrder: async (dataItem: SettingsSaveDocumentOrderInput): Promise<DocumentOrderRow[]> => {
     const { order } = dataItem
     const actor = getAuditEmployeeCode()

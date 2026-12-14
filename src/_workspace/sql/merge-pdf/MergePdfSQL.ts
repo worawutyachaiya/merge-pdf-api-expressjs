@@ -5,8 +5,9 @@ const workflowWhere = () => `J.WORKFLOW = '${getDocumentWorkflow()}'`
 const exportHawb = () => (getDocumentWorkflow() === 'EXPORT' ? 'COALESCE(E.HAWB_OVERRIDE, E.HAWB)' : 'E.HAWB')
 
 const jobTitle = `CASE
-    WHEN J.WORKFLOW = 'COMBINATION'
-        AND J.MERGE_PDF_JOB_CODE REGEXP '^I[0-9]{2}-[0-9]{4,}$' THEN J.MERGE_PDF_JOB_CODE
+    WHEN (J.WORKFLOW = 'COMBINATION' AND J.MERGE_PDF_JOB_CODE REGEXP '^I[0-9]{2}-[0-9]{4,}$')
+        OR (J.WORKFLOW = 'EXPORT_DOCUMENT' AND J.MERGE_PDF_JOB_CODE REGEXP '^ED[0-9]{2}-[0-9]{4,}$')
+        OR (J.WORKFLOW = 'EXPORT_DOMESTIC' AND J.MERGE_PDF_JOB_CODE REGEXP '^D[0-9]{2}-[0-9]{4,}$') THEN J.MERGE_PDF_JOB_CODE
     ELSE J.MERGE_PDF_JOB_TITLE
 END`
 
@@ -181,6 +182,7 @@ export const MergePdfSQL = {
   getEnabledCategoryIds: (required = false): string => {
     const sql = `SELECT
         MERGE_PDF_CATEGORY_ID AS CATEGORY_ID
+      , MERGE_PDF_CATEGORY_CODE AS CATEGORY_CODE
     FROM
         MERGE_PDF_CATEGORY
     WHERE

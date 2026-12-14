@@ -1,4 +1,4 @@
-import { getDocumentWorkflow, isExportDocument, isGeneralDocument } from './DocumentWorkflow'
+import { getDocumentWorkflow, isExportFamily, isGeneralDocument, requiredCategoryCodes } from './DocumentWorkflow'
 import { EXPORT_DOCUMENT_TYPES } from './ExportDocumentTypes'
 import { SettingsSQL } from '@src/_workspace/sql/settings/SettingsSQL'
 import type { DocumentOrderRow } from '@src/_workspace/types/settings/Settings'
@@ -90,6 +90,7 @@ interface DashboardStatsRow extends RowDataPacket {
 interface DashboardJobRow extends RowDataPacket, MergePdfDashboardJob {}
 interface CategoryIdRow extends RowDataPacket {
   CATEGORY_ID: number
+  CATEGORY_CODE?: string
 }
 interface ImportEntrySourceRow extends RowDataPacket {
   JOB_ID: number
@@ -105,7 +106,7 @@ interface DocumentStatusRow extends RowDataPacket {
 
 export const MergePdfDataService = {
   getDetectionCategoryMap: async (): Promise<ReadonlyMap<number, number> | undefined> => {
-    if (!isExportDocument()) return undefined
+    if (!isExportFamily()) return undefined
     const rows = await MySQLExecute.queryParams<DocumentOrderRow[]>(SettingsSQL.documentOrder())
     const ids = new Map<number, number>()
     for (const type of EXPORT_DOCUMENT_TYPES) {
@@ -190,6 +191,13 @@ export const MergePdfDataService = {
     ]),
 
   getRequiredCategoryIds: async (conn: PoolConnection): Promise<number[]> => {
+    const codes = requiredCategoryCodes()
+    if (codes) {
+      // Export Document / Domestics: a fixed rule over the shared Export types; a disabled type is not required.
+      if (!codes.length) return []
+      const [rows] = await conn.query<CategoryIdRow[]>(MergePdfSQL.getEnabledCategoryIds())
+      return rows.filter((row) => row.CATEGORY_CODE && codes.includes(row.CATEGORY_CODE)).map((row) => row.CATEGORY_ID)
+    }
     const [rows] = await conn.query<CategoryIdRow[]>(MergePdfSQL.getEnabledCategoryIds(true))
     return rows.map((row) => row.CATEGORY_ID)
   },

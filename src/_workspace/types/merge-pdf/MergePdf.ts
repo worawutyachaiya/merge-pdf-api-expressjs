@@ -12,7 +12,7 @@ export interface PageClassification {
 }
 
 export interface JobSummary {
-  WORKFLOW: 'COMBINATION' | 'GENERAL' | 'EXPORT'
+  WORKFLOW: 'COMBINATION' | 'GENERAL' | 'EXPORT' | 'EXPORT_DOCUMENT' | 'EXPORT_DOMESTIC'
   JOB_ID: number
   INUSE: number
   JOB_CODE: string

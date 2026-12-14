@@ -31,7 +31,7 @@ import type {
   MergePdfPagePdfInput,
   MergePdfPublicationPdfInput,
 } from '@src/_workspace/types/merge-pdf/MergePdfInput'
-import { isExportDocument, isGeneralDocument } from './DocumentWorkflow'
+import { isExportDocument, isGeneralDocument, requiresEntryStatus04, sendsEmailDigest } from './DocumentWorkflow'
 import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import path from 'node:path'
@@ -292,7 +292,7 @@ export const MergePdfService = {
         if (!pages.length || required.some((id) => !pages.some((page) => page.CATEGORY_ID === id)))
           throw new MergePdfError('Add pages for all required document types before completing', 400)
         const entryIds = new Set(pages.filter((page) => page.CATEGORY_ID === 1).map((page) => page.DOCUMENT_ID))
-        if (documents.some((doc) => entryIds.has(doc.DOCUMENT_ID) && doc.ENTRY_STATUS_CODE !== '04'))
+        if (requiresEntryStatus04() && documents.some((doc) => entryIds.has(doc.DOCUMENT_ID) && doc.ENTRY_STATUS_CODE !== '04'))
           throw new MergePdfError(isExportDocument() ? 'Every export entry must have status 04' : 'Every import entry must have status 04', 400)
         if (!isExportDocument() && previous && !isImportCode(job.JOB_CODE)) throw new MergePdfError('This document uses a legacy filename. Contact your administrator.', 409)
         const code = isExportDocument() ? exportIndex(job) : isImportCode(job.JOB_CODE) ? job.JOB_CODE : await repo.assignImportCode(conn, jobId, getImportPrefix())
@@ -322,7 +322,7 @@ export const MergePdfService = {
         const savedPath = await publishPdf(directory, fileName, pdf, !!previous)
         written = { directory, fileName, original }
         await repo.finishPublication(conn, jobId, publicationId, savedPath)
-        if (!isExportDocument()) await EmailDigestService.enqueuePublishedPublication(conn, jobId, publicationId)
+        if (sendsEmailDigest()) await EmailDigestService.enqueuePublishedPublication(conn, jobId, publicationId)
       })
     } catch (error) {
       if (written) {
@@ -618,7 +618,7 @@ export const MergePdfService = {
         assertEditable(await repo.lockJob(conn, jobId), expectedVersion)
         if (!isGeneralDocument()) restore = await removePublishedPdfs(await repo.getDeletionPublications(conn, jobId))
         await repo.softDeleteJob(conn, jobId)
-        if (!isGeneralDocument() && !isExportDocument()) await EmailDigestService.cancelJobQueue(conn, jobId)
+        if (sendsEmailDigest()) await EmailDigestService.cancelJobQueue(conn, jobId)
       })
     } catch (error) {
       if (restore) await restore()
@@ -825,7 +825,7 @@ export const MergePdfService = {
           }
           const importEntryDocumentIds = new Set(pages.filter((page) => page.CATEGORY_ID === 1).map((page) => page.DOCUMENT_ID))
           const entries = documents.filter((document) => importEntryDocumentIds.has(document.DOCUMENT_ID))
-          if (entries.some((entry) => entry.ENTRY_STATUS_CODE !== '04')) {
+          if (requiresEntryStatus04() && entries.some((entry) => entry.ENTRY_STATUS_CODE !== '04')) {
             throw new MergePdfError(isExportDocument() ? 'Every export entry must have status 04' : 'Every import entry must have status 04', 400)
           }
           if (pages.length === 0) throw new MergePdfError('Add at least one page', 400)
@@ -873,7 +873,7 @@ export const MergePdfService = {
     }
     await MySQLExecute.withTransaction(async (conn) => {
       await repo.finishPublication(conn, jobId, publication.publicationId, publishedPath)
-      if (publishedPath && !isExportDocument()) await EmailDigestService.enqueuePublishedPublication(conn, jobId, publication.publicationId)
+      if (publishedPath && sendsEmailDigest()) await EmailDigestService.enqueuePublishedPublication(conn, jobId, publication.publicationId)
     })
     if (!publishedPath) throw new MergePdfError(failureMessage, 503)
     return detail(jobId)
