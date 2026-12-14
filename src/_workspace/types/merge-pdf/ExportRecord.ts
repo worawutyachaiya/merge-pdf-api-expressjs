@@ -19,6 +19,7 @@ export interface ExportRecordSnapshot {
   HAWB: string
   SOURCE_HAWB: string
   HAWB_OVERRIDE?: string | null
+  DECLARATION_NO_OVERRIDE?: string | null
   INVOICE_ADDITIONS?: string[] | null
   INVOICE_REMOVALS?: string[] | null
   SOURCE_INVOICES: ExportRecordInvoice[]
@@ -64,6 +65,7 @@ export interface ExportRecordReservation {
   hawb: string
   invoice: string
   invoices: ExportRecordInvoice[]
+  remark: string | null
   data: ExportRecordWorkbook
 }
 

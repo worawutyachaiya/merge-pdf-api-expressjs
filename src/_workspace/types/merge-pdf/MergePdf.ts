@@ -27,6 +27,8 @@ export interface JobSummary {
   EXPORT_INDEX?: string | null
   EXPORT_HAWB?: string | null
   EXPORT_INVOICE?: string | null
+  /** Export: เลขที่ใบขนสินค้า typed by a user. NULL uses the number read from the ใบขน Status04 PDF. */
+  DECLARATION_NO_OVERRIDE?: string | null
   STATUS: 'DRAFT' | 'COMPLETING' | 'COMPLETED'
   ROW_VERSION: number
   REVISION_NO: number

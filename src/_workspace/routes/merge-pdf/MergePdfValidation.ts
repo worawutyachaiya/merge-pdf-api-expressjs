@@ -7,16 +7,27 @@ export const categoryIdField = z.coerce.number().int().min(1).max(255)
 
 export const previewRotation = z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]).optional()
 
-export const jobFields = z.object({
+// Import codes run per year. `month` is accepted from earlier clients; only its year is used.
+const documentYear = z.string().regex(/^20\d{2}$/)
+const documentMonth = z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/)
+export const documentYearFields = z.object({ year: documentYear.optional(), month: documentMonth.optional() })
+export const documentYearOf = (fields: { year?: string; month?: string }): string | undefined => fields.year ?? fields.month?.slice(0, 4)
+
+export const jobFields = documentYearFields.extend({
   title: z.string().trim().max(255).default(''),
   reference: z.string().trim().max(100).nullable(),
-  month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
 })
 
 export const editFields = jobFields.extend({ rowVersion: version })
 
 export const versionFields = z.object({ rowVersion: version })
 export const hawbFields = versionFields.extend({ hawb: z.string().max(1000).nullable() })
+// Free text; blank or null returns to the number read from the PDF.
+export const declarationNoFields = versionFields.extend({
+  declarationNo: z.string().max(255)
+    .refine(value => !Array.from(value).some(character => character.charCodeAt(0) < 32), 'Invalid text')
+    .nullable(),
+})
 const exportMetadataText = z.string().trim().min(1).max(255)
   .refine(value => !Array.from(value).some(character => character.charCodeAt(0) < 32), 'Invalid text')
 export const exportRecordEditFields = versionFields.extend({

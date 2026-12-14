@@ -38,6 +38,16 @@ changing existing jobs, source revisions or PDFs. Fresh databases already have t
 Apply `src/_workspace/sql/merge-pdf/migrations/20261209_add_export_record_overrides.sql` before deploying
 the Draft HAWB/Invoice editor. It adds nullable Export override columns; existing values are unchanged.
 Deploy the API and frontend together after the migration. This file is not applied automatically.
+Apply `src/_workspace/sql/merge-pdf/migrations/20261214_add_export_record_search_fields.sql` before
+deploying the Export Invoice Date / MER No. search filters. It adds nullable `INVOICE_DATE` (the set's
+Inv Date) and `REMARK` (distinct values of the workbook's Remark column, which holds the MER No.) to
+`MERGE_PDF_EXPORT_RECORD`; new imports fill both. Then fill existing rows from their saved SOURCE_DATA,
+from `Api`: `npx cross-env NODE_ENV=<env> tsx scripts/backfill-export-record-search-fields.ts` (dry run),
+then again with `--apply`. Rows not backfilled do not match these two filters. The Export search result
+also shows the declaration number (เลขที่ใบขนสินค้า), read from the first ใบขน Status04 page of each listed
+document when the list loads; the detected value is not stored. Scanned (image-only) PDFs have no text, so
+the column shows "Not found". Users with Update permission can type any value (Draft or Completed);
+it is saved in `DECLARATION_NO_OVERRIDE` and wins over the PDF. Clearing it returns to the PDF value.
 PO/MER use new stable category codes and available Export IDs; existing IDs are not repurposed.
 Category updates preserve creation audit and earlier revisions. Legacy Export types are disabled and
 listed under Removed document types so users can restore them if needed. Their existing PDFs/categories
@@ -184,8 +194,12 @@ to read, create, rename and delete files there. Restart the API after environmen
 
 Set MERGE_PDF_LINUX_MOUNT_DIR and MERGE_PDF_WINDOWS_SHARE_DIR to the Linux mount and Windows UNC path for the same share in each API environment file. MERGE_PDF_OUTPUT_DIR remains the path used by the API host. The API translates saved paths between these configured directories and returns the UNC path for the UI. Restart the API after changing these settings.
 
-New drafts automatically reserve IYY-MMNN names using Asia/Bangkok year/month and a locked
-monthly sequence. Names remain the same on edits, and deleted numbers are never reused.
+New drafts automatically reserve IYY-NNNN names (I26-0001, I26-0002, ...) from a locked annual
+sequence per Asia/Bangkok year, the same yearly scheme as Export indexes; the month is not part of
+the name. Add New selects the document year. Names remain the same on edits, and deleted numbers are
+never reused. Earlier monthly names (IYY-MMNN, e.g. I26-1201) are unchanged and remain valid; the
+annual sequence (sequence PREFIX `IYY-`) skips any number already used by such a name, so no code or
+published file name is reused. No migration is required.
 Add New previews the next number; allocation is confirmed under a database lock when creating
 the draft, so simultaneous users can receive different numbers from their previews.
 The sequence records the employee creator/updater and timestamps; INUSE=0 stops new reservations.

@@ -10,6 +10,7 @@ import type {
   MergePdfDetailInput,
   MergePdfUpdateHawbInput,
   MergePdfUpdateExportRecordInput,
+  MergePdfUpdateDeclarationNoInput,
   MergePdfCreateInput,
   MergePdfSaveDraftInput,
   MergePdfDeleteDraftInput,
@@ -42,12 +43,13 @@ import type { JobDetail, JobSummary, PageClassification } from '@src/_workspace/
 
 import { extractPage, mergePages, normalizeFile, stampDocumentName, type NormalizedFile } from './PdfEngine'
 import { checkOutputDirectory, publicationDirectory, publicationSharePath, publishPdf } from './PublicationStorage'
-import { FileSequenceInactiveError, getImportPrefix, prefixForMonth, isImportCode } from './ImportFileName'
+import { FileSequenceInactiveError, formatImportCode, getImportPrefix, prefixForYear, isImportCode } from './ImportFileName'
 import { summarizeDocumentPages } from './DocumentStatus'
 import { removePublishedPdfs } from './PublicationDeletion'
 import { classifyCombinedPdf } from './CombinedPdfClassification'
 import { detectEntryStatus04 } from './EntryStatusDetection'
 import { detectHawb } from './HawbDetection'
+import { detectDeclarationNumber } from './DeclarationNumberDetection'
 import { applyEditorChanges, prepareEditorUploads, type PreparedEditorChanges } from './EditorChanges'
 import { jobStampCoordinates } from './StampCoordinates'
 import { EmailDigestService } from '@src/_workspace/services/email-settings/EmailDigestService'
@@ -76,41 +78,71 @@ const assertEditable = (job: JobSummary | undefined, expectedVersion: number): J
 const sha256 = (bytes: Buffer): Buffer => createHash('sha256').update(bytes).digest()
 
 // Source PDFs are immutable. Cache only the extracted value, never the PDF bytes.
-const hawbBySourcePage = new Map<string, Promise<string | null>>()
-const sourceHawb = (documentId: number, page: number) => {
-  const key = `${documentId}:${page}`
-  const cached = hawbBySourcePage.get(key)
-  if (cached) return cached
-  const detection = repo
-    .getDocumentPdf(documentId)
-    .then((bytes) => {
-      if (bytes) return detectHawb(bytes, page)
-      hawbBySourcePage.delete(key)
-      return null
-    })
-    .catch(() => {
-      hawbBySourcePage.delete(key)
-      return null
-    })
-  hawbBySourcePage.set(key, detection)
-  if (hawbBySourcePage.size > 512) hawbBySourcePage.delete(hawbBySourcePage.keys().next().value!)
-  return detection
+type SourcePageDetector = (bytes: Buffer, page: number) => Promise<string | null>
+const sourcePageValues = (detect: SourcePageDetector) => {
+  const cache = new Map<string, Promise<string | null>>()
+  return (documentId: number, page: number) => {
+    const key = `${documentId}:${page}`
+    const cached = cache.get(key)
+    if (cached) return cached
+    const detection = repo
+      .getDocumentPdf(documentId)
+      .then((bytes) => {
+        if (bytes) return detect(bytes, page)
+        cache.delete(key)
+        return null
+      })
+      .catch(() => {
+        cache.delete(key)
+        return null
+      })
+    cache.set(key, detection)
+    // Only short strings are kept, so the cache can cover every document a filter walks through.
+    if (cache.size > 5000) cache.delete(cache.keys().next().value!)
+    return detection
+  }
 }
+const sourceHawb = sourcePageValues(detectHawb)
+const sourceDeclarationNumber = sourcePageValues(detectDeclarationNumber)
+const declarationKey = (value: string | null | undefined) => (value ?? '').normalize('NFKC').toUpperCase().replace(/[^\p{L}\p{N}]/gu, '')
 
-const getDetectedHawb = async (jobs: readonly JobSummary[]) => {
-  const sources = await repo.getImportEntrySources(jobs.filter((job) => job.INUSE === 1 && job.HAWB_OVERRIDE === null).map((job) => job.JOB_ID))
+// Reads a value from the first entry (ใบขน) page of each job, four PDFs at a time.
+const detectFromEntryPages = async (jobIds: number[], read: (documentId: number, page: number) => Promise<string | null>) => {
+  const sources = await repo.getImportEntrySources(jobIds)
   const values = new Map<number, string | null>()
   for (let i = 0; i < sources.length; i += 4) {
     await Promise.all(
       sources.slice(i, i + 4).map(async (source) => {
-        values.set(source.JOB_ID, await sourceHawb(source.DOCUMENT_ID, source.SOURCE_PAGE_NUMBER))
+        values.set(source.JOB_ID, await read(source.DOCUMENT_ID, source.SOURCE_PAGE_NUMBER))
       })
     )
   }
   return values
 }
 
-type JobWithHawb = JobSummary & { HAWB: string | null }
+const getDetectedHawb = (jobs: readonly JobSummary[]) =>
+  detectFromEntryPages(jobs.filter((job) => job.INUSE === 1 && job.HAWB_OVERRIDE === null).map((job) => job.JOB_ID), sourceHawb)
+
+type JobWithHawb = JobSummary & {
+  HAWB: string | null
+  DECLARATION_NO?: string | null
+  /** MANUAL: typed by a user. PDF: read from the ใบขน Status04 page. null: none (scanned or missing). */
+  DECLARATION_NO_SOURCE?: 'MANUAL' | 'PDF' | null
+}
+
+// Export search result: เลขที่ใบขนสินค้า. A value typed by a user wins; otherwise it is
+// read from the ใบขน Status04 page. A scanned (image-only) page has no text to read.
+// Applied to the returned page only, so the HAWB filter never opens every PDF.
+const withDeclarationNumber = async (jobs: JobWithHawb[]): Promise<JobWithHawb[]> => {
+  if (!isExportDocument()) return jobs
+  const pending = jobs.filter((job) => job.INUSE === 1 && job.DECLARATION_NO_OVERRIDE == null).map((job) => job.JOB_ID)
+  const detected = await detectFromEntryPages(pending, sourceDeclarationNumber)
+  return jobs.map((job) => {
+    if (job.DECLARATION_NO_OVERRIDE != null) return { ...job, DECLARATION_NO: job.DECLARATION_NO_OVERRIDE, DECLARATION_NO_SOURCE: 'MANUAL' }
+    const value = detected.get(job.JOB_ID) ?? null
+    return { ...job, DECLARATION_NO: value, DECLARATION_NO_SOURCE: value ? 'PDF' : null }
+  })
+}
 
 const withHawb = async (jobs: JobSummary[]): Promise<JobWithHawb[]> => {
   if (isGeneralDocument()) return jobs.map((job) => ({ ...job, HAWB: null }))
@@ -314,13 +346,13 @@ export const MergePdfService = {
     return detail(jobId)
   },
   nextCode: async (dataItem: MergePdfNextCodeInput): Promise<string> => {
-    const { month } = dataItem
+    const { year } = dataItem
     if (isExportDocument()) throw new MergePdfError('Export indexes must be reserved from Export Record', 400)
-    if (isGeneralDocument()) throw new MergePdfError('General documents do not use monthly numbering', 400)
-    const prefix = prefixForMonth(month)
-    const row = await repo.getNextImportNumber(prefix)
-    if (row && row.INUSE !== 1) throw new MergePdfError('Monthly file numbering is inactive. Contact your administrator.', 409)
-    return prefix + String(row?.NEXT_VALUE ?? 1).padStart(2, '0')
+    if (isGeneralDocument()) throw new MergePdfError('General documents do not use annual numbering', 400)
+    const prefix = prefixForYear(year)
+    const next = await repo.getNextImportNumber(prefix)
+    if (!next.active) throw new MergePdfError('Annual file numbering is inactive. Contact your administrator.', 409)
+    return formatImportCode(prefix, next.value)
   },
   batchPages: async (dataItem: MergePdfBatchPagesInput): Promise<JobDetail> => {
     const { jobId, rowVersion: expectedVersion, pageIds, action } = dataItem
@@ -371,7 +403,12 @@ export const MergePdfService = {
       updateDateFrom = null,
       updateDateTo = null,
       hawb = '',
+      invoiceDateFrom = null,
+      invoiceDateTo = null,
+      merNo = '',
+      declarationNo = '',
     } = dataItem
+    const exportFilters = isExportDocument() ? { invoiceDateFrom, invoiceDateTo, merNo } : {}
     const fetchJobs = (currentPage: number, limit: number, countTotal: boolean) =>
       repo.listJobs(
         search,
@@ -389,30 +426,35 @@ export const MergePdfService = {
         updatedBy,
         updateDateFrom,
         updateDateTo,
-        countTotal
+        countTotal,
+        exportFilters
       )
     const addDocumentStatuses = async ({ rows, total }: { rows: JobWithHawb[]; total: number }) => {
       if (isGeneralDocument()) return { rows, total }
-      const summaries = await repo.getDocumentStatuses(rows.map((job) => job.JOB_ID))
+      const [summaries, withDeclaration] = await Promise.all([repo.getDocumentStatuses(rows.map((job) => job.JOB_ID)), withDeclarationNumber(rows)])
       return {
         total,
-        rows: rows.map((job) => ({
+        rows: withDeclaration.map((job) => ({
           ...job,
           ...(summaries.get(job.JOB_ID) ?? { DOCUMENT_PAGE_COUNTS: {}, UNCLASSIFIED_PAGE_COUNT: 0 }),
         })),
       }
     }
-    if (hawb && !isGeneralDocument()) {
+    // Export only: เลขที่ใบขน. Compare letters and digits only, so A022-1-6909 finds A0221690907831.
+    const declarationNeedle = isExportDocument() ? declarationKey(declarationNo) : ''
+    if ((hawb && !isGeneralDocument()) || declarationNeedle) {
       const needle = hawb.toLowerCase()
       const offset = (page - 1) * pageSize
       const batchSize = 100
       const matches: JobWithHawb[] = []
       let total = 0
-      // Apply the filter across the ordered candidates before returning the requested page.
+      // HAWB and เลขที่ใบขน are read from PDFs, so filter across the ordered candidates
+      // before returning the requested page. PDF reads are cached per document page.
       for (let batch = 1; ; batch++) {
         const { rows } = await fetchJobs(batch, batchSize, false)
-        for (const row of await withHawb(rows)) {
-          if (!row.HAWB?.toLowerCase().includes(needle)) continue
+        let candidates = (await withHawb(rows)).filter((row) => !needle || row.HAWB?.toLowerCase().includes(needle))
+        if (declarationNeedle) candidates = (await withDeclarationNumber(candidates)).filter((row) => declarationKey(row.DECLARATION_NO).includes(declarationNeedle))
+        for (const row of candidates) {
           if (total >= offset && matches.length < pageSize) matches.push(row)
           total++
         }
@@ -439,6 +481,23 @@ export const MergePdfService = {
     await MySQLExecute.withTransaction(async (conn) => {
       const job = assertEditable(await repo.lockJob(conn, jobId), expectedVersion)
       if (job.HAWB_OVERRIDE !== hawb) await repo.updateHawb(conn, jobId, hawb)
+    })
+    return detail(jobId)
+  },
+
+  // Free text chosen by the user; it is shown in the search result only and never changes the PDF,
+  // so Completed documents can be corrected too. null (or blank) returns to the number read from the PDF.
+  updateDeclarationNo: async (dataItem: MergePdfUpdateDeclarationNoInput): Promise<JobDetail> => {
+    const { jobId, rowVersion: expectedVersion } = dataItem
+    const declarationNo = dataItem.declarationNo?.trim() || null
+    if (!isExportDocument()) throw new MergePdfError('Declaration No. is available only in Export Control', 404)
+    await MySQLExecute.withTransaction(async (conn) => {
+      assertEditable(await repo.lockJob(conn, jobId), expectedVersion)
+      const record = await ExportRecordDataService.byJob(jobId, conn)
+      if (!record) throw new MergePdfError('Export Record not found', 404)
+      if ((record.DECLARATION_NO_OVERRIDE ?? null) === declarationNo) return
+      await ExportRecordDataService.revise(conn, jobId, { DECLARATION_NO_OVERRIDE: declarationNo }, getAuditEmployeeCode())
+      await repo.bumpJob(conn, jobId)
     })
     return detail(jobId)
   },
@@ -504,13 +563,13 @@ export const MergePdfService = {
   },
 
   create: async (dataItem: MergePdfCreateInput): Promise<JobDetail> => {
-    const { title: _title, reference, month } = dataItem
+    const { title: _title, reference, year } = dataItem
     if (isExportDocument()) throw new MergePdfError('Import Export Record to reserve a draft', 400)
     const jobId = await MySQLExecute.withTransaction(async (conn) => {
       const id = await repo.insertJob(conn, randomUUID(), isGeneralDocument() ? _title.trim() || 'New document' : 'New document', reference)
       if (isGeneralDocument()) return id
       try {
-        await repo.assignImportCode(conn, id, prefixForMonth(month))
+        await repo.assignImportCode(conn, id, prefixForYear(year))
       } catch (error) {
         if (error instanceof FileSequenceInactiveError) throw new MergePdfError(error.message, 409)
         throw error

@@ -135,6 +135,8 @@ export const ExportRecordImportService = {
               [existing.MERGE_PDF_EXPORT_RECORD_ID],
               {
                 INVOICE_NO: invoiceSummary,
+                INVOICE_DATE: record.invoiceDate,
+                REMARK: record.remark,
                 IDENTITY_SHA256: exportIdentityHash({ index: existing.INDEX_CODE, hawb: existing.HAWB_OVERRIDE ?? existing.HAWB }),
                 SOURCE_FILE_NAME: fileName,
                 SOURCE_SHA256: sourceHash,

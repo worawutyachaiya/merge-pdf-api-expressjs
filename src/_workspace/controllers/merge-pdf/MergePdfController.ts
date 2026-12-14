@@ -25,7 +25,10 @@ import {
   entryStatusFields,
   categoryIdField,
   hawbFields,
+  declarationNoFields,
   exportRecordEditFields,
+  documentYearFields,
+  documentYearOf,
 } from '@src/_workspace/routes/merge-pdf/MergePdfValidation'
 
 const respond = (res: Response, result: unknown, method: string, status = 200, total?: number): void => {
@@ -62,6 +65,16 @@ const dateTimeFilter = z
   .refine((value) => {
     const date = new Date(`${value.replace(' ', 'T')}Z`)
     return !Number.isNaN(date.valueOf()) && date.toISOString().slice(0, 19).replace('T', ' ') === value
+  }, 'Invalid date')
+  .nullable()
+  .default(null)
+// Calendar day without time, compared against a DATE column.
+const calendarDateFilter = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .refine((value) => {
+    const date = new Date(`${value}T00:00:00Z`)
+    return !Number.isNaN(date.valueOf()) && date.toISOString().slice(0, 10) === value
   }, 'Invalid date')
   .nullable()
   .default(null)
@@ -195,6 +208,14 @@ export const MergePdfController = {
         sortBy: z.enum(['JOB_TITLE', 'STATUS', 'DOCUMENT_COUNT', 'PAGE_COUNT', 'UPDATE_DATE', 'UPDATE_BY']).default('UPDATE_DATE'),
         sortDesc: z.boolean().default(true),
         includingCancelled: z.boolean().default(false),
+        invoiceDateFrom: calendarDateFilter,
+        invoiceDateTo: calendarDateFilter,
+        merNo: z.string().trim().max(255).default(''),
+        declarationNo: z.string().trim().max(255).default(''),
+      })
+      .refine((filters) => !filters.invoiceDateFrom || !filters.invoiceDateTo || filters.invoiceDateFrom <= filters.invoiceDateTo, {
+        message: 'Start date must be on or before end date',
+        path: ['invoiceDateTo'],
       })
       .refine((filters) => !filters.createDateFrom || !filters.createDateTo || filters.createDateFrom <= filters.createDateTo, {
         message: 'Start date must be on or before end date',
@@ -222,6 +243,10 @@ export const MergePdfController = {
       updateDateFrom: filters.updateDateFrom,
       updateDateTo: filters.updateDateTo,
       hawb: filters.hawb,
+      invoiceDateFrom: filters.invoiceDateFrom,
+      invoiceDateTo: filters.invoiceDateTo,
+      merNo: filters.merNo,
+      declarationNo: filters.declarationNo,
     })
     respond(res, result.rows, 'List Merge PDF jobs', 200, result.total)
   }),
@@ -274,15 +299,11 @@ export const MergePdfController = {
   }),
   create: safe('Create Merge PDF job', async (req, res) => {
     const fields = jobFields.parse(req.body)
-    respond(res, await MergePdfModel.create({ title: fields.title, reference: fields.reference, month: fields.month }), 'Create Merge PDF job', 201)
+    respond(res, await MergePdfModel.create({ title: fields.title, reference: fields.reference, year: documentYearOf(fields) }), 'Create Merge PDF job', 201)
   }),
   nextCode: safe('Preview next document code', async (req, res) => {
-    const month = z
-      .string()
-      .regex(/^\d{4}-(0[1-9]|1[0-2])$/)
-      .optional()
-      .parse(req.body?.month)
-    respond(res, { code: await MergePdfModel.nextCode({ month }) }, 'Preview next document code')
+    const year = documentYearOf(documentYearFields.parse(req.body ?? {}))
+    respond(res, { code: await MergePdfModel.nextCode({ year }) }, 'Preview next document code')
   }),
   batchPages: safe('Update selected pages', async (req, res) => {
     const fields = batchFields.parse(req.body)
@@ -298,6 +319,14 @@ export const MergePdfController = {
   updateHawb: safe('Update HAWB', async (req, res) => {
     const fields = hawbFields.parse(req.body)
     respond(res, await MergePdfModel.updateHawb({ jobId: id.parse(req.params.jobId), rowVersion: fields.rowVersion, hawb: fields.hawb }), 'Update HAWB')
+  }),
+  updateDeclarationNo: safe('Update Declaration No.', async (req, res) => {
+    const fields = declarationNoFields.parse(req.body)
+    respond(
+      res,
+      await MergePdfModel.updateDeclarationNo({ jobId: id.parse(req.params.jobId), rowVersion: fields.rowVersion, declarationNo: fields.declarationNo }),
+      'Update Declaration No.'
+    )
   }),
   updateExportRecord: safe('Update Export Record', async (req, res) => {
     const fields = exportRecordEditFields.parse(req.body)

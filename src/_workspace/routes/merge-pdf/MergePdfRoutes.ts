@@ -70,6 +70,7 @@ export const createMergePdfRouter = (workflow: DocumentWorkflow = 'COMBINATION')
 
   router.post('/jobs/:jobId/detail', MergePdfController.detail)
   router.post('/jobs/:jobId/hawb', MergePdfController.updateHawb)
+  router.post('/jobs/:jobId/declaration-no', MergePdfController.updateDeclarationNo)
 
   router.post('/jobs/:jobId/save-draft', MergePdfController.saveDraft)
 

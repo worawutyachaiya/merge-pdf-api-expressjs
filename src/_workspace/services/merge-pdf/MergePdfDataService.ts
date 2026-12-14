@@ -5,7 +5,7 @@ import type { DocumentOrderRow } from '@src/_workspace/types/settings/Settings'
 import { RecordRevisionSQL, revisionSql } from '@src/_workspace/sql/merge-pdf/RecordRevisionSQL'
 import { MergePdfSQL } from '@src/_workspace/sql/merge-pdf/MergePdfSQL'
 import { getAuditEmployeeCode } from '@src/_workspace/services/merge-pdf/AuditActor'
-import { FileSequenceInactiveError } from '@src/_workspace/services/merge-pdf/ImportFileName'
+import { FileSequenceInactiveError, formatImportCode } from '@src/_workspace/services/merge-pdf/ImportFileName'
 import { rotatePageCovers } from './PageAnnotations'
 import { DEFAULT_STAMP_FONT_SIZE, type StampCoordinates } from './StampCoordinates'
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise'
@@ -61,6 +61,25 @@ interface CountRow extends RowDataPacket {
 interface FileSequenceRow extends CountRow {
   INUSE: number
 }
+interface JobCodeRow extends RowDataPacket {
+  JOB_CODE: string
+}
+
+// Export Record search fields. Dates are calendar days (YYYY-MM-DD), inclusive.
+export interface ExportListFilters {
+  invoiceDateFrom?: string | null
+  invoiceDateTo?: string | null
+  merNo?: string
+}
+
+// Monthly codes from before the annual sequence (I26-1201 = December, number 01)
+// share the I26- prefix. Skip any number an earlier job already uses so the
+// annual sequence never reuses a code or overwrites its published PDF.
+const firstFreeImportNumber = (prefix: string, start: number, used: ReadonlySet<string>): number => {
+  let value = Math.max(1, start)
+  while (used.has(formatImportCode(prefix, value))) value++
+  return value
+}
 interface TotalRow extends RowDataPacket {
   TOTAL: number
 }
@@ -96,9 +115,15 @@ export const MergePdfDataService = {
     }
     return ids
   },
-  getNextImportNumber: async (prefix: string) => {
-    const [row] = await MySQLExecute.queryParams<FileSequenceRow[]>(MergePdfSQL.getNextImportNumber(), [prefix])
-    return row
+  getNextImportNumber: async (prefix: string): Promise<{ value: number; active: boolean }> => {
+    const [[row], used] = await Promise.all([
+      MySQLExecute.queryParams<FileSequenceRow[]>(MergePdfSQL.getNextImportNumber(), [prefix]),
+      MySQLExecute.queryParams<JobCodeRow[]>(MergePdfSQL.importCodesWithPrefix(), [`${prefix}%`]),
+    ])
+    return {
+      value: firstFreeImportNumber(prefix, row?.NEXT_VALUE ?? 1, new Set(used.map((job) => job.JOB_CODE))),
+      active: !row || row.INUSE === 1,
+    }
   },
   getDocumentStatuses: async (jobIds: readonly number[]): Promise<Map<number, DocumentStatusSummary>> => {
     const summaries = new Map<number, DocumentStatusSummary>()
@@ -194,8 +219,10 @@ export const MergePdfDataService = {
     updatedBy = '',
     updateDateFrom: string | null = null,
     updateDateTo: string | null = null,
-    countTotal = true
+    countTotal = true,
+    exportFilters: ExportListFilters = {}
   ): Promise<{ rows: JobRow[]; total: number }> => {
+    const { invoiceDateFrom = null, invoiceDateTo = null, merNo = '' } = exportFilters
     const params = [
       includingCancelled ? 1 : 0,
       includingCancelled ? 1 : 0,
@@ -221,6 +248,15 @@ export const MergePdfDataService = {
       updateDateFrom,
       updateDateTo,
       updateDateTo,
+      invoiceDateFrom,
+      invoiceDateTo,
+      merNo,
+      invoiceDateFrom,
+      invoiceDateFrom,
+      invoiceDateTo,
+      invoiceDateTo,
+      merNo,
+      `%${merNo}%`,
     ]
     const [rows, counts] = await Promise.all([
       MySQLExecute.queryParams<JobRow[]>(MergePdfSQL.listJobs(sortBy, sortDesc), [...params, pageSize, (page - 1) * pageSize]),
@@ -302,16 +338,12 @@ export const MergePdfDataService = {
     // INSERT IGNORE would take shared locks and deadlock concurrent allocations.
     await conn.query(MergePdfSQL.ensureFileSequence(), [prefix, employeeCode, employeeCode])
     const [rows] = await conn.query<FileSequenceRow[]>(MergePdfSQL.lockFileSequence(), [prefix])
-    if (rows[0].INUSE !== 1) throw new FileSequenceInactiveError(`Monthly file sequence ${prefix} is inactive. Contact your administrator.`)
-    const code = `${prefix}${String(rows[0].NEXT_VALUE).padStart(2, '0')}`
-    await replaceActiveRecords(
-      conn,
-      'MERGE_PDF_FILE_SEQUENCE',
-      MergePdfSQL.whereFileSequence(),
-      [prefix],
-      { NEXT_VALUE: revisionSql(MergePdfSQL.incrementSequence()) },
-      employeeCode
-    )
+    if (rows[0].INUSE !== 1) throw new FileSequenceInactiveError(`Annual file sequence ${prefix} is inactive. Contact your administrator.`)
+    // The sequence row lock above serializes allocations for this year.
+    const [used] = await conn.query<JobCodeRow[]>(MergePdfSQL.importCodesWithPrefix(), [`${prefix}%`])
+    const value = firstFreeImportNumber(prefix, rows[0].NEXT_VALUE, new Set(used.map((job) => job.JOB_CODE)))
+    const code = formatImportCode(prefix, value)
+    await replaceActiveRecords(conn, 'MERGE_PDF_FILE_SEQUENCE', MergePdfSQL.whereFileSequence(), [prefix], { NEXT_VALUE: value + 1 }, employeeCode)
     await replaceActiveRecords(conn, 'MERGE_PDF_JOB', MergePdfSQL.whereJob(), [jobId], { MERGE_PDF_JOB_CODE: code, MERGE_PDF_JOB_TITLE: code }, employeeCode)
     return code
   },

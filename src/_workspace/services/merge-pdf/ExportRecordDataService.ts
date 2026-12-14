@@ -37,7 +37,10 @@ export const ExportRecordDataService = {
       const values = batch.flatMap(({ code, record, hash, json }) => {
         const jobId = ids.get(code)
         if (jobId === undefined) throw new Error('Unable to resolve a newly reserved Export draft')
-        return [jobId, record.index, record.hawb, record.invoice, hash, source.fileName, source.sourceHash, record.data.sheetName, json, source.actor, source.actor]
+        return [
+          jobId, record.index, record.hawb, record.invoice, hash, source.fileName, source.sourceHash, record.data.sheetName, json,
+          record.invoiceDate, record.remark, source.actor, source.actor,
+        ]
       })
       await conn.query(ExportRecordSQL.insert(batch.length), values)
       batch = []
@@ -45,7 +48,7 @@ export const ExportRecordDataService = {
     }
     for (const item of items) {
       const json = JSON.stringify(item.record.data)
-      const size = Buffer.byteLength(json, 'utf8') + Buffer.byteLength(item.record.invoice, 'utf8') + 1024
+      const size = Buffer.byteLength(json, 'utf8') + Buffer.byteLength(item.record.invoice, 'utf8') + Buffer.byteLength(item.record.remark ?? '', 'utf8') + 1024
       if (batch.length && (batch.length >= 100 || bytes + size > 1024 * 1024)) await flush()
       batch.push({ ...item, json })
       bytes += size

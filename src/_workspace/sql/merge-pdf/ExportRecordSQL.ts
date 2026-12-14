@@ -5,6 +5,7 @@ export const ExportRecordSQL = {
       , COALESCE(R.HAWB_OVERRIDE, R.HAWB) AS HAWB
       , R.HAWB AS SOURCE_HAWB
       , R.HAWB_OVERRIDE
+      , R.DECLARATION_NO_OVERRIDE
       , R.INVOICE_ADDITIONS
       , R.INVOICE_REMOVALS
       , R.INVOICE_NO
@@ -99,11 +100,13 @@ export const ExportRecordSQL = {
       , SOURCE_SHA256
       , SOURCE_SHEET_NAME
       , SOURCE_DATA
+      , INVOICE_DATE
+      , REMARK
       , CREATE_BY
       , UPDATE_BY
     )
     VALUES
-        ${Array.from({ length: count }, () => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}`
+        ${Array.from({ length: count }, () => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}`
     return sql
   },
   whereRecord: (): string => 'MERGE_PDF_EXPORT_RECORD_ID = ?',

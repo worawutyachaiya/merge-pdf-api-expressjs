@@ -52,6 +52,15 @@ const jobSelect = () => {
                 E.MERGE_PDF_JOB_ID = J.MERGE_PDF_JOB_ID
                 AND E.INUSE = 1
                 AND E.IS_CURRENT = 1) AS EXPORT_INVOICE
+      , (
+            SELECT
+                E.DECLARATION_NO_OVERRIDE
+            FROM
+                MERGE_PDF_EXPORT_RECORD E
+            WHERE
+                E.MERGE_PDF_JOB_ID = J.MERGE_PDF_JOB_ID
+                AND E.INUSE = 1
+                AND E.IS_CURRENT = 1) AS DECLARATION_NO_OVERRIDE
       , COALESCE((
                 SELECT
                     MAX(R.PUBLICATION_VERSION)
@@ -269,11 +278,43 @@ export const MergePdfSQL = {
         AND (? IS NULL
                 OR J.UPDATE_DATE >= ?)
         AND (? IS NULL
-                OR J.UPDATE_DATE <= ?)`
+                OR J.UPDATE_DATE <= ?)
+        AND ((? IS NULL
+                    AND ? IS NULL
+                    AND ? = '')
+                OR EXISTS (
+                SELECT
+                    1
+                FROM
+                    MERGE_PDF_EXPORT_RECORD E
+                WHERE
+                    E.MERGE_PDF_JOB_ID = J.MERGE_PDF_JOB_ID
+                    AND NOT EXISTS (
+                    SELECT
+                        1
+                    FROM
+                        MERGE_PDF_EXPORT_RECORD newer
+                    WHERE
+                        newer.MERGE_PDF_EXPORT_RECORD_ID = E.MERGE_PDF_EXPORT_RECORD_ID
+                        AND newer.REVISION_NO > E.REVISION_NO)
+                    AND (? IS NULL
+                            OR E.INVOICE_DATE >= ?)
+                    AND (? IS NULL
+                            OR E.INVOICE_DATE <= ?)
+                    AND (? = ''
+                            OR E.REMARK LIKE ?)))`
     return sql
   },
-  listJobsOrderBy: (sortBy: 'JOB_TITLE' | 'STATUS' | 'DOCUMENT_COUNT' | 'PAGE_COUNT' | 'UPDATE_DATE' | 'UPDATE_BY', sortDesc: boolean): string =>
-    `${sortColumns[sortBy]} ${sortDesc ? 'DESC' : 'ASC'}, J.MERGE_PDF_JOB_ID DESC`,
+  listJobsOrderBy: (sortBy: 'JOB_TITLE' | 'STATUS' | 'DOCUMENT_COUNT' | 'PAGE_COUNT' | 'UPDATE_DATE' | 'UPDATE_BY', sortDesc: boolean): string => {
+    const direction = sortDesc ? 'DESC' : 'ASC'
+    // Export INDEX (E26-0001): sort by year, then by number, so E26-1000 follows E26-0999 and E27-0001 follows both.
+    if (sortBy === 'JOB_TITLE' && getDocumentWorkflow() === 'EXPORT')
+      return `SUBSTRING_INDEX(J.MERGE_PDF_JOB_TITLE, '-', 1) ${direction}
+      , CAST(SUBSTRING_INDEX(J.MERGE_PDF_JOB_TITLE, '-', -1) AS UNSIGNED) ${direction}
+      , J.MERGE_PDF_JOB_TITLE ${direction}
+      , J.MERGE_PDF_JOB_ID DESC`
+    return `${sortColumns[sortBy]} ${direction}, J.MERGE_PDF_JOB_ID DESC`
+  },
   listJobs: (sortBy: keyof typeof sortColumns, sortDesc: boolean): string =>
     `${jobSelect()} ${MergePdfSQL.listJobsWhere()} ORDER BY ${MergePdfSQL.listJobsOrderBy(sortBy, sortDesc)} LIMIT ? OFFSET ?`,
   countJobs: (): string => {
@@ -655,7 +696,16 @@ export const MergePdfSQL = {
     return sql
   },
   whereFileSequence: (): string => 'PREFIX = ?',
-  incrementSequence: (): string => 'NEXT_VALUE + 1',
+  // Every revision, including cancelled jobs: a restored job keeps its code and published file name.
+  importCodesWithPrefix: (): string => {
+    const sql = `SELECT DISTINCT
+        MERGE_PDF_JOB_CODE AS JOB_CODE
+    FROM
+        MERGE_PDF_JOB
+    WHERE
+        MERGE_PDF_JOB_CODE LIKE ?`
+    return sql
+  },
   whereJob: (): string => 'MERGE_PDF_JOB_ID = ?',
   insertJob: (): string => {
     const sql = `INSERT INTO MERGE_PDF_JOB

@@ -176,7 +176,7 @@ test('Excel update matches original HAWB, preserves manual HAWB and merges invoi
   const replacement = writes.find(write => write.sql.includes('INSERT INTO MERGE_PDF_EXPORT_RECORD'))!
   assert.ok(replacement.values.includes('A, B, C, D, E'))
   assert.ok(replacement.values.some(value => Buffer.isBuffer(value) && value.equals(exportIdentityHash({ index: source.index, hawb: 'CORRECTED' }))))
-  assert.ok(replacement.sql.includes('HAWB_OVERRIDE, INVOICE_NO, INVOICE_ADDITIONS, INVOICE_REMOVALS'))
+  assert.ok(replacement.sql.includes('HAWB_OVERRIDE, INVOICE_NO, INVOICE_ADDITIONS, INVOICE_REMOVALS, INVOICE_DATE, REMARK'))
   assert.ok(replacement.values.includes('TEST'))
   assert.equal(saved.HAWB, 'SOURCE-HAWB')
 })

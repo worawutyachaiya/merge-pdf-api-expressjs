@@ -217,8 +217,8 @@ test('reimport does not duplicate drafts; updates revise only opted-in drafts wi
       if (sql.startsWith('SELECT MERGE_PDF_JOB_ID AS JOB_ID'))
         return [[...params].reverse().map(code => ({ JOB_ID: jobs.get(code as string), JOB_CODE: code }))]
       if (sql.startsWith('INSERT INTO MERGE_PDF_EXPORT_RECORD') && sql.includes('VALUES')) {
-        for (let i = 0; i < params.length; i += 11) {
-          const values = params.slice(i, i + 11)
+        for (let i = 0; i < params.length; i += 13) {
+          const values = params.slice(i, i + 13)
           assert.deepEqual(values.slice(-2), ['TEST', 'TEST'])
           const jobId = values[0] as number
           saved.set((values[4] as Buffer).toString('hex'), {
@@ -227,7 +227,7 @@ test('reimport does not duplicate drafts; updates revise only opted-in drafts wi
             SOURCE_DATA: JSON.parse(values[8] as string), STATUS: 'DRAFT', INUSE: 1,
           })
         }
-        return [{ affectedRows: params.length / 11 }]
+        return [{ affectedRows: params.length / 13 }]
       }
       revisions.push({ sql, params })
       if (sql.startsWith('SELECT')) return [[{ MERGE_PDF_EXPORT_RECORD_ID: params[0], REVISION_NO: 1 }]]
@@ -305,8 +305,8 @@ test('bulk Export creation stores 965 snapshots with sparse IDs, employee audit 
     }
     assert.match(sql, /^INSERT INTO MERGE_PDF_EXPORT_RECORD/)
     assert.doesNotMatch(sql, /IGNORE|ON DUPLICATE/)
-    for (let i = 0; i < values.length; i += 11) {
-      const row = values.slice(i, i + 11)
+    for (let i = 0; i < values.length; i += 13) {
+      const row = values.slice(i, i + 13)
       const item = byIndex.get(row[1] as string)!
       assert.equal(row[0], ids.get(item.code))
       assert.equal(row[2], item.record.hawb)
@@ -316,10 +316,12 @@ test('bulk Export creation stores 965 snapshots with sparse IDs, employee audit 
       assert.deepEqual(row[6], Buffer.alloc(32, 1))
       assert.equal(row[7], 'Export Record')
       assert.deepEqual(JSON.parse(row[8] as string), item.record.data)
-      assert.deepEqual(row.slice(9), ['TEST', 'TEST'])
+      assert.equal(row[9], item.record.invoiceDate)
+      assert.equal(row[10], item.record.remark)
+      assert.deepEqual(row.slice(11), ['TEST', 'TEST'])
       inserted++
     }
-    return [{ affectedRows: values.length / 11 }]
+    return [{ affectedRows: values.length / 13 }]
   } } as unknown as PoolConnection
   await ExportRecordDataService.insertReservations(conn, items, { fileName: 'record.xlsx', sourceHash: Buffer.alloc(32, 1), actor: 'TEST' })
   assert.equal(inserted, 965)

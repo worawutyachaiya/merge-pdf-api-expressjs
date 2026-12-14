@@ -180,9 +180,9 @@ test('general creation keeps a custom name and does not reserve a Combination se
     f.job.JOB_TITLE = title
     return 1
   })
-  const created = await general(() => MergePdfService.create({ title: 'Custom name', reference: null, month: '2026-12' }))
+  const created = await general(() => MergePdfService.create({ title: 'Custom name', reference: null, year: '2026' }))
   assert.equal(created.job.JOB_TITLE, 'Custom name')
-  await assert.rejects(general(() => MergePdfService.nextCode({  })), /do not use monthly numbering/)
+  await assert.rejects(general(() => MergePdfService.nextCode({  })), /do not use annual numbering/)
 })
 
 test('Combination still enforces required types and confirmed status 04', async t => {

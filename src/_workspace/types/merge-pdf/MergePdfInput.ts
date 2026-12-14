@@ -22,7 +22,7 @@ export interface MergePdfSaveEditorDraftInput {
 }
 
 export interface MergePdfNextCodeInput {
-  month?: string
+  year?: string
 }
 
 export interface MergePdfBatchPagesInput {
@@ -49,6 +49,13 @@ export interface MergePdfListInput {
   updateDateFrom?: string | null
   updateDateTo?: string | null
   hawb?: string
+  /** Export only: Export Record Inv Date range, YYYY-MM-DD inclusive. */
+  invoiceDateFrom?: string | null
+  invoiceDateTo?: string | null
+  /** Export only: text contained in the Export Record Remark column. */
+  merNo?: string
+  /** Export only: เลขที่ใบขน (typed or read from the ใบขน PDF); dashes and spaces are ignored. */
+  declarationNo?: string
 }
 
 export interface MergePdfDashboardInput {
@@ -80,6 +87,13 @@ export interface MergePdfUpdateHawbInput {
   hawb: string | null
 }
 
+export interface MergePdfUpdateDeclarationNoInput {
+  jobId: number
+  rowVersion: number
+  /** null returns to the number read from the PDF. */
+  declarationNo: string | null
+}
+
 export interface MergePdfUpdateExportRecordInput {
   jobId: number
   rowVersion: number
@@ -93,7 +107,7 @@ export interface MergePdfUpdateExportRecordInput {
 export interface MergePdfCreateInput {
   title: string
   reference: string | null
-  month?: string
+  year?: string
 }
 
 export interface MergePdfSaveDraftInput {

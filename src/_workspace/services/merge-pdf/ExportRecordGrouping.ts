@@ -26,6 +26,25 @@ export const exportRecordInvoiceDate = (workbook: ExportRecordWorkbook): string 
   return parseDate(row?.cells[column], workbook.date1904)
 }
 
+// Remark carries the MER No. Keep every distinct non-empty value of the set so
+// users can search any MER reference written there, whatever its format.
+const remarkColumns = (workbook: ExportRecordWorkbook) =>
+  workbook.columns.flatMap((column, index) => (column.headers.some((name) => /^remarks?$/.test(header(name))) ? [index] : []))
+
+export const exportRecordRemark = (workbook: ExportRecordWorkbook): string | null => {
+  const columns = remarkColumns(workbook)
+  const values = new Map<string, string>()
+  for (const row of workbook.rows)
+    for (const column of columns) {
+      const value = text(row.cells[column]).replace(/\s+/g, ' ')
+      if (value && !values.has(value.toUpperCase())) values.set(value.toUpperCase(), value)
+    }
+  const remark = [...values.values()].join('\n')
+  if (!remark) return null
+  // Fits the TEXT column; a remark this long is not a MER reference list.
+  return Buffer.byteLength(remark, 'utf8') > 65535 ? Buffer.from(remark, 'utf8').subarray(0, 65535).toString('utf8').replace(/�$/, '') : remark
+}
+
 export const exportRecordInvoices = (workbook: ExportRecordWorkbook): ExportRecordInvoice[] => {
   const invoices = new Map<string, ExportRecordInvoice>()
   const dateColumn = invoiceDateColumn(workbook)
@@ -178,6 +197,7 @@ export const reserveExportRecord = (workbook: ExportRecordWorkbook) => {
       hawb: group.hawb,
       invoice,
       invoices,
+      remark: exportRecordRemark(data),
       data,
     })
   }
