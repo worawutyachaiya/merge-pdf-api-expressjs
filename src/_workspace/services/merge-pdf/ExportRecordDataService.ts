@@ -74,6 +74,24 @@ export const ExportRecordDataService = {
     const changed = await replaceActiveRecords(conn, 'MERGE_PDF_EXPORT_RECORD', ExportRecordSQL.whereJob(), [jobId], changes, actor)
     if (changed !== 1) throw new Error('Active Export Record not found')
   },
+  /** Export Data: effective records of the given jobs, keyed by job ID. */
+  byJobs: async (jobIds: readonly number[]): Promise<Map<number, ExportRecordSnapshot>> => {
+    const records = new Map<number, ExportRecordSnapshot>()
+    for (let offset = 0; offset < jobIds.length; offset += 200) {
+      const ids = jobIds.slice(offset, offset + 200)
+      const rows = await MySQLExecute.queryParams<(RowDataPacket & ExportRecordSnapshot & { MERGE_PDF_JOB_ID: number })[]>(ExportRecordSQL.byJobs(ids.length), ids)
+      for (const row of rows) {
+        const source = typeof row.SOURCE_DATA === 'string' ? JSON.parse(row.SOURCE_DATA) : row.SOURCE_DATA
+        const invoices = exportRecordInvoices(source)
+        records.set(row.MERGE_PDF_JOB_ID, {
+          ...row,
+          SOURCE_DATA: source,
+          INVOICES: effectiveExportInvoices(invoices, invoiceOverrideList(row.INVOICE_ADDITIONS), invoiceOverrideList(row.INVOICE_REMOVALS)),
+        })
+      }
+    }
+    return records
+  },
   matching: async (identities: readonly { hawb: string }[], conn?: PoolConnection): Promise<ExistingExportRecord[]> => {
     const hawbs = [...new Set(identities.map(({ hawb }) => hawb.trim().toUpperCase()))].sort()
     const matches = new Map<number, ExistingExportRecord>()

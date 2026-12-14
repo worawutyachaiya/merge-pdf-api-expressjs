@@ -4,6 +4,7 @@ import { isGeneralDocument } from '@src/_workspace/services/merge-pdf/DocumentWo
 import type { NextFunction, Request, Response } from 'express'
 import type { ResponseI } from '@src/types/ResponseI'
 import { z } from 'zod'
+import type { MergePdfListInput } from '@src/_workspace/types/merge-pdf/MergePdfInput'
 import { MergePdfError } from '@src/_workspace/services/merge-pdf/MergePdfService'
 import { editorChangesSchema } from '@src/_workspace/services/merge-pdf/EditorChanges'
 import { AuditActorError, withAuditActor } from '@src/_workspace/services/merge-pdf/AuditActor'
@@ -46,6 +47,7 @@ type Handler = (req: Request, res: Response) => Promise<void>
 const readOnlyMethods = new Set([
   'Preview next document code',
   'List Merge PDF jobs',
+  'Export Data',
   'Load Combination dashboard',
   'Load Combination status documents',
   'View Merge PDF job',
@@ -115,6 +117,67 @@ const safe =
       })
     }
   }
+
+// Search filters, shared by search and Oversea Export Data.
+const listFiltersSchema = z
+  .object({
+    search: z.string().max(100).default(''),
+    hawb: z.string().trim().max(1000).default(''),
+    status: z.enum(['ALL', 'DRAFT', 'COMPLETED']).default('ALL'),
+    page: z.coerce.number().int().min(1).max(100000).default(1),
+    pageSize: z.coerce.number().int().min(1).max(100).default(10),
+    titleFilter: z.string().max(255).default(''),
+    updateByFilter: z.string().max(100).default(''),
+    createdBy: z.string().max(100).default(''),
+    createDateFrom: dateTimeFilter,
+    createDateTo: dateTimeFilter,
+    updatedBy: z.string().max(100).default(''),
+    updateDateFrom: dateTimeFilter,
+    updateDateTo: dateTimeFilter,
+    sortBy: z.enum(['JOB_TITLE', 'STATUS', 'DOCUMENT_COUNT', 'PAGE_COUNT', 'UPDATE_DATE', 'UPDATE_BY']).default('UPDATE_DATE'),
+    sortDesc: z.boolean().default(true),
+    includingCancelled: z.boolean().default(false),
+    invoiceDateFrom: calendarDateFilter,
+    invoiceDateTo: calendarDateFilter,
+    merNo: z.string().trim().max(255).default(''),
+    declarationNo: z.string().trim().max(255).default(''),
+    declarationStatus: z.enum(['ALL', 'HAS', 'MISSING']).default('ALL'),
+  })
+  .refine((filters) => !filters.invoiceDateFrom || !filters.invoiceDateTo || filters.invoiceDateFrom <= filters.invoiceDateTo, {
+    message: 'Start date must be on or before end date',
+    path: ['invoiceDateTo'],
+  })
+  .refine((filters) => !filters.createDateFrom || !filters.createDateTo || filters.createDateFrom <= filters.createDateTo, {
+    message: 'Start date must be on or before end date',
+    path: ['createDateTo'],
+  })
+  .refine((filters) => !filters.updateDateFrom || !filters.updateDateTo || filters.updateDateFrom <= filters.updateDateTo, {
+    message: 'Start date must be on or before end date',
+    path: ['updateDateTo'],
+  })
+const listInput = (filters: z.infer<typeof listFiltersSchema>): MergePdfListInput => ({
+  search: filters.search.trim(),
+  status: filters.status,
+  page: filters.page,
+  pageSize: filters.pageSize,
+  titleFilter: filters.titleFilter.trim(),
+  updateByFilter: filters.updateByFilter.trim(),
+  sortBy: filters.sortBy,
+  sortDesc: filters.sortDesc,
+  includingCancelled: filters.includingCancelled,
+  createdBy: filters.createdBy.trim(),
+  createDateFrom: filters.createDateFrom,
+  createDateTo: filters.createDateTo,
+  updatedBy: filters.updatedBy.trim(),
+  updateDateFrom: filters.updateDateFrom,
+  updateDateTo: filters.updateDateTo,
+  hawb: filters.hawb,
+  invoiceDateFrom: filters.invoiceDateFrom,
+  invoiceDateTo: filters.invoiceDateTo,
+  merNo: filters.merNo,
+  declarationNo: filters.declarationNo,
+  declarationStatus: filters.declarationStatus,
+})
 
 export const MergePdfController = {
   previewExportRecord: safe('Preview Export Record', async (req, res) => {
@@ -190,65 +253,18 @@ export const MergePdfController = {
     respond(res, result, 'Save editor changes')
   }),
   search: safe('List Merge PDF jobs', async (req, res) => {
-    const filters = z
-      .object({
-        search: z.string().max(100).default(''),
-        hawb: z.string().trim().max(1000).default(''),
-        status: z.enum(['ALL', 'DRAFT', 'COMPLETED']).default('ALL'),
-        page: z.coerce.number().int().min(1).max(100000).default(1),
-        pageSize: z.coerce.number().int().min(1).max(100).default(10),
-        titleFilter: z.string().max(255).default(''),
-        updateByFilter: z.string().max(100).default(''),
-        createdBy: z.string().max(100).default(''),
-        createDateFrom: dateTimeFilter,
-        createDateTo: dateTimeFilter,
-        updatedBy: z.string().max(100).default(''),
-        updateDateFrom: dateTimeFilter,
-        updateDateTo: dateTimeFilter,
-        sortBy: z.enum(['JOB_TITLE', 'STATUS', 'DOCUMENT_COUNT', 'PAGE_COUNT', 'UPDATE_DATE', 'UPDATE_BY']).default('UPDATE_DATE'),
-        sortDesc: z.boolean().default(true),
-        includingCancelled: z.boolean().default(false),
-        invoiceDateFrom: calendarDateFilter,
-        invoiceDateTo: calendarDateFilter,
-        merNo: z.string().trim().max(255).default(''),
-        declarationNo: z.string().trim().max(255).default(''),
-      })
-      .refine((filters) => !filters.invoiceDateFrom || !filters.invoiceDateTo || filters.invoiceDateFrom <= filters.invoiceDateTo, {
-        message: 'Start date must be on or before end date',
-        path: ['invoiceDateTo'],
-      })
-      .refine((filters) => !filters.createDateFrom || !filters.createDateTo || filters.createDateFrom <= filters.createDateTo, {
-        message: 'Start date must be on or before end date',
-        path: ['createDateTo'],
-      })
-      .refine((filters) => !filters.updateDateFrom || !filters.updateDateTo || filters.updateDateFrom <= filters.updateDateTo, {
-        message: 'Start date must be on or before end date',
-        path: ['updateDateTo'],
-      })
-      .parse(req.body)
-    const result = await MergePdfModel.list({
-      search: filters.search.trim(),
-      status: filters.status,
-      page: filters.page,
-      pageSize: filters.pageSize,
-      titleFilter: filters.titleFilter.trim(),
-      updateByFilter: filters.updateByFilter.trim(),
-      sortBy: filters.sortBy,
-      sortDesc: filters.sortDesc,
-      includingCancelled: filters.includingCancelled,
-      createdBy: filters.createdBy.trim(),
-      createDateFrom: filters.createDateFrom,
-      createDateTo: filters.createDateTo,
-      updatedBy: filters.updatedBy.trim(),
-      updateDateFrom: filters.updateDateFrom,
-      updateDateTo: filters.updateDateTo,
-      hawb: filters.hawb,
-      invoiceDateFrom: filters.invoiceDateFrom,
-      invoiceDateTo: filters.invoiceDateTo,
-      merNo: filters.merNo,
-      declarationNo: filters.declarationNo,
-    })
+    const result = await MergePdfModel.list(listInput(listFiltersSchema.parse(req.body)))
     respond(res, result.rows, 'List Merge PDF jobs', 200, result.total)
+  }),
+  // Oversea: Export Record items as an Excel file, for the listed page or every matching job.
+  exportData: safe('Export Data', async (req, res) => {
+    const { TYPE, jobIds, ...filters } = z
+      .object({ TYPE: z.enum(['currentPage', 'AllPage']), jobIds: z.array(id).max(100).default([]) })
+      .and(listFiltersSchema)
+      .parse(req.body)
+    const file = await MergePdfModel.exportData({ ...listInput(filters), type: TYPE, jobIds })
+    res.type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').setHeader('Content-Disposition', 'attachment; filename="ExportData.xlsx"')
+    res.send(file)
   }),
   dashboard: safe('Load Combination dashboard', async (req, res) => {
     const { from, to, createdBy, updatedFrom, updatedTo, updatedBy } = dateRangeFilters

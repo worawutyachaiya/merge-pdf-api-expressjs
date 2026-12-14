@@ -39,6 +39,7 @@ export const createMergePdfRouter = (workflow: DocumentWorkflow = 'COMBINATION')
     router.post('/export-record/preview', receiveFile, MergePdfController.previewExportRecord)
     router.post('/export-record/import', receiveFile, MergePdfController.importExportRecord)
     router.post('/jobs/:jobId/export-record', MergePdfController.updateExportRecord)
+    router.post('/jobs/export-data', MergePdfController.exportData)
   }
 
   router.post('/editor/prepare', receiveFile, MergePdfController.prepareFile)

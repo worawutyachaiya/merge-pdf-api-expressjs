@@ -32,6 +32,30 @@ export const ExportRecordSQL = {
         AND J.IS_CURRENT = 1${lock ? ' FOR UPDATE' : ''}`
     return sql
   },
+  // Export Data: the current record of each listed Oversea job, cancelled jobs included when listed.
+  byJobs: (count: number): string => {
+    const sql = `SELECT
+        R.MERGE_PDF_JOB_ID
+      , R.INDEX_CODE
+      , COALESCE(R.HAWB_OVERRIDE, R.HAWB) AS HAWB
+      , R.DECLARATION_NO_OVERRIDE
+      , R.INVOICE_ADDITIONS
+      , R.INVOICE_REMOVALS
+      , R.SOURCE_DATA
+    FROM
+        MERGE_PDF_EXPORT_RECORD R
+    JOIN
+        MERGE_PDF_JOB J
+    ON
+        J.MERGE_PDF_JOB_ID = R.MERGE_PDF_JOB_ID
+    WHERE
+        R.MERGE_PDF_JOB_ID IN (${Array.from({ length: count }, () => '?').join(', ')})
+        AND R.INUSE = 1
+        AND R.IS_CURRENT = 1
+        AND J.WORKFLOW = 'EXPORT'
+        AND J.IS_CURRENT = 1`
+    return sql
+  },
   matching: (count: number, lock = false): string => {
     const sql = `SELECT
         R.MERGE_PDF_EXPORT_RECORD_ID

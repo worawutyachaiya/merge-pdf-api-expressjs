@@ -5,6 +5,7 @@ import type {
   MergePdfNextCodeInput,
   MergePdfBatchPagesInput,
   MergePdfListInput,
+  MergePdfExportDataInput,
   MergePdfDashboardInput,
   MergePdfDashboardStatusJobsInput,
   MergePdfDetailInput,
@@ -55,6 +56,10 @@ import { jobStampCoordinates } from './StampCoordinates'
 import { EmailDigestService } from '@src/_workspace/services/email-settings/EmailDigestService'
 import { ExportRecordDataService } from './ExportRecordDataService'
 import { exportIndex, exportPdfFileName } from './ExportPublication'
+import { exportDataWorkbook } from './ExportData'
+
+// Export All covers at most this many documents in one file.
+const EXPORT_DATA_LIMIT = 5000
 import { effectiveExportInvoices, exportInvoiceChanges } from './ExportRecordOverrides'
 import { exportRecordKey } from './ExportRecordGrouping'
 import { getAuditEmployeeCode } from './AuditActor'
@@ -104,7 +109,11 @@ const sourcePageValues = (detect: SourcePageDetector) => {
 }
 const sourceHawb = sourcePageValues(detectHawb)
 const sourceDeclarationNumber = sourcePageValues(detectDeclarationNumber)
-const declarationKey = (value: string | null | undefined) => (value ?? '').normalize('NFKC').toUpperCase().replace(/[^\p{L}\p{N}]/gu, '')
+const declarationKey = (value: string | null | undefined) =>
+  (value ?? '')
+    .normalize('NFKC')
+    .toUpperCase()
+    .replace(/[^\p{L}\p{N}]/gu, '')
 
 // Reads a value from the first entry (ใบขน) page of each job, four PDFs at a time.
 const detectFromEntryPages = async (jobIds: number[], read: (documentId: number, page: number) => Promise<string | null>) => {
@@ -121,7 +130,10 @@ const detectFromEntryPages = async (jobIds: number[], read: (documentId: number,
 }
 
 const getDetectedHawb = (jobs: readonly JobSummary[]) =>
-  detectFromEntryPages(jobs.filter((job) => job.INUSE === 1 && job.HAWB_OVERRIDE === null).map((job) => job.JOB_ID), sourceHawb)
+  detectFromEntryPages(
+    jobs.filter((job) => job.INUSE === 1 && job.HAWB_OVERRIDE === null).map((job) => job.JOB_ID),
+    sourceHawb
+  )
 
 type JobWithHawb = JobSummary & {
   HAWB: string | null
@@ -385,7 +397,8 @@ export const MergePdfService = {
     })
     return detail(jobId)
   },
-  list: async (dataItem: MergePdfListInput) => {
+  // decorate: false skips document statuses and เลขที่ใบขน detection (Export Data needs only the jobs).
+  list: async (dataItem: MergePdfListInput, { decorate = true }: { decorate?: boolean } = {}) => {
     const {
       search,
       status,
@@ -407,6 +420,7 @@ export const MergePdfService = {
       invoiceDateTo = null,
       merNo = '',
       declarationNo = '',
+      declarationStatus = 'ALL',
     } = dataItem
     const exportFilters = isExportDocument() ? { invoiceDateFrom, invoiceDateTo, merNo } : {}
     const fetchJobs = (currentPage: number, limit: number, countTotal: boolean) =>
@@ -442,7 +456,16 @@ export const MergePdfService = {
     }
     // Export only: เลขที่ใบขน. Compare letters and digits only, so A022-1-6909 finds A0221690907831.
     const declarationNeedle = isExportDocument() ? declarationKey(declarationNo) : ''
-    if ((hawb && !isGeneralDocument()) || declarationNeedle) {
+    // Export only: HAS / MISSING follow the เลขที่ใบขน column, so Not found counts as MISSING.
+    const declarationPresence = isExportDocument() && declarationStatus !== 'ALL' ? declarationStatus : null
+    const matchesDeclaration = (value: string | null | undefined) => {
+      const key = declarationKey(value)
+      if (declarationNeedle && !key.includes(declarationNeedle)) return false
+      if (declarationPresence === 'HAS') return key !== ''
+      if (declarationPresence === 'MISSING') return key === ''
+      return true
+    }
+    if ((hawb && !isGeneralDocument()) || declarationNeedle || declarationPresence) {
       const needle = hawb.toLowerCase()
       const offset = (page - 1) * pageSize
       const batchSize = 100
@@ -453,17 +476,39 @@ export const MergePdfService = {
       for (let batch = 1; ; batch++) {
         const { rows } = await fetchJobs(batch, batchSize, false)
         let candidates = (await withHawb(rows)).filter((row) => !needle || row.HAWB?.toLowerCase().includes(needle))
-        if (declarationNeedle) candidates = (await withDeclarationNumber(candidates)).filter((row) => declarationKey(row.DECLARATION_NO).includes(declarationNeedle))
+        if (declarationNeedle || declarationPresence) candidates = (await withDeclarationNumber(candidates)).filter((row) => matchesDeclaration(row.DECLARATION_NO))
         for (const row of candidates) {
           if (total >= offset && matches.length < pageSize) matches.push(row)
           total++
         }
         if (rows.length < batchSize) break
       }
-      return addDocumentStatuses({ rows: matches, total })
+      return decorate ? addDocumentStatuses({ rows: matches, total }) : { rows: matches, total }
     }
     const result = await fetchJobs(page, pageSize, true)
-    return addDocumentStatuses({ rows: await withHawb(result.rows), total: result.total })
+    const listed = { rows: await withHawb(result.rows), total: result.total }
+    return decorate ? addDocumentStatuses(listed) : listed
+  },
+  // Oversea > Export Data: Export Record items of the listed page, or of every job matching the search.
+  exportData: async (dataItem: MergePdfExportDataInput): Promise<Buffer> => {
+    if (!isExportDocument()) throw new MergePdfError('Export Data is available only in Oversea', 404)
+    const { type, jobIds, ...filters } = dataItem
+    let ids = jobIds
+    if (type === 'AllPage') {
+      const { rows, total } = await MergePdfService.list({ ...filters, page: 1, pageSize: EXPORT_DATA_LIMIT }, { decorate: false })
+      if (total > EXPORT_DATA_LIMIT) {
+        throw new MergePdfError(`Export All is limited to ${EXPORT_DATA_LIMIT.toLocaleString('en-US')} documents. Narrow the search and try again.`, 400)
+      }
+      ids = rows.map((row) => row.JOB_ID)
+    }
+    if (!ids.length) throw new MergePdfError('No documents to export', 400)
+    const records = await ExportRecordDataService.byJobs(ids)
+    return exportDataWorkbook(
+      ids.flatMap((id) => {
+        const record = records.get(id)
+        return record ? [{ index: record.INDEX_CODE, record }] : []
+      })
+    )
   },
   dashboard: (dataItem: MergePdfDashboardInput) => {
     const { from, to, createdBy, updatedFrom, updatedTo, updatedBy } = dataItem

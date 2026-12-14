@@ -56,6 +56,14 @@ export interface MergePdfListInput {
   merNo?: string
   /** Export only: เลขที่ใบขน (typed or read from the ใบขน PDF); dashes and spaces are ignored. */
   declarationNo?: string
+  /** Export only: whether a เลขที่ใบขน is known (typed or read from the ใบขน PDF). Default ALL. */
+  declarationStatus?: 'ALL' | 'HAS' | 'MISSING'
+}
+
+/** Oversea Export Data: the listed page (its job IDs) or every job matching the search. */
+export interface MergePdfExportDataInput extends MergePdfListInput {
+  type: 'currentPage' | 'AllPage'
+  jobIds: number[]
 }
 
 export interface MergePdfDashboardInput {
