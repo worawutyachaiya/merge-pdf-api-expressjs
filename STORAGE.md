@@ -17,6 +17,15 @@ Run `npm run test:company-pattern` for Settings/email HTTP input, workflow, audi
 
 ## Database setup
 
+The `temp/manual-import-document-number` branch includes temporary manual Import numbering. Deploy
+the API and web from that same branch to use it together with the latest Export features. Import Add New
+can accept an explicit document number (IYY-NNNN, or only the number for the chosen Document year).
+Existing or cancelled document numbers cannot be reused; the sequence never moves backwards.
+Document (ED) and Domestics (D) keep their own annual numbers, General Documents keeps its own names and Oversea
+continues reserving indexes from Excel.
+Run `npm run test:import-numbering` for manual numbering, duplicate handling and the HTTP contract.
+The temporary feature requires no additional database migration beyond the latest `export-team` migrations.
+
 Export Control uses menu IDs 799 (Export Documents) and 800 (Settings Export).
 Existing databases must apply `src/_workspace/sql/merge-pdf/migrations/20261201_add_document_workflow.sql`
 and then `src/_workspace/sql/merge-pdf/migrations/20261203_add_export_control.sql` once, before deploying

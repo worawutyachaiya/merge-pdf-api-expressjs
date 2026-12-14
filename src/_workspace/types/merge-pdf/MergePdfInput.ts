@@ -116,6 +116,8 @@ export interface MergePdfCreateInput {
   title: string
   reference: string | null
   year?: string
+  /** Temporary manual Import numbering: IYY-NNNN or only the number. */
+  jobCode?: string
 }
 
 export interface MergePdfSaveDraftInput {

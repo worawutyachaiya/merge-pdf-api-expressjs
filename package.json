@@ -4,6 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "test:import-numbering": "tsx --test tests/import-numbering.test.ts",
     "test:company-pattern": "tsx --test tests/company-pattern.test.ts",
     "test:export-control": "tsx --test tests/export-control.test.ts tests/export-record-edits.test.ts",
     "test:export-documents": "tsx --test tests/export-document-detection.test.ts",

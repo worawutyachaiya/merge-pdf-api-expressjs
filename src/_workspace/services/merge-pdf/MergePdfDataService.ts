@@ -5,7 +5,7 @@ import type { DocumentOrderRow } from '@src/_workspace/types/settings/Settings'
 import { RecordRevisionSQL, revisionSql } from '@src/_workspace/sql/merge-pdf/RecordRevisionSQL'
 import { MergePdfSQL } from '@src/_workspace/sql/merge-pdf/MergePdfSQL'
 import { getAuditEmployeeCode } from '@src/_workspace/services/merge-pdf/AuditActor'
-import { FileSequenceInactiveError, formatImportCode } from '@src/_workspace/services/merge-pdf/ImportFileName'
+import { FileSequenceInactiveError, ImportCodeExistsError, formatImportCode } from '@src/_workspace/services/merge-pdf/ImportFileName'
 import { rotatePageCovers } from './PageAnnotations'
 import { DEFAULT_STAMP_FONT_SIZE, type StampCoordinates } from './StampCoordinates'
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise'
@@ -340,7 +340,7 @@ export const MergePdfDataService = {
     return rows[0]
   },
 
-  assignImportCode: async (conn: PoolConnection, jobId: number, prefix: string): Promise<string> => {
+  assignImportCode: async (conn: PoolConnection, jobId: number, prefix: string, requestedNumber?: number): Promise<string> => {
     const employeeCode = getAuditEmployeeCode()
     // A duplicate leaves the first revision unchanged and takes an exclusive allocation lock.
     // INSERT IGNORE would take shared locks and deadlock concurrent allocations.
@@ -349,9 +349,14 @@ export const MergePdfDataService = {
     if (rows[0].INUSE !== 1) throw new FileSequenceInactiveError(`Annual file sequence ${prefix} is inactive. Contact your administrator.`)
     // The sequence row lock above serializes allocations for this year.
     const [used] = await conn.query<JobCodeRow[]>(MergePdfSQL.importCodesWithPrefix(), [`${prefix}%`])
-    const value = firstFreeImportNumber(prefix, rows[0].NEXT_VALUE, new Set(used.map((job) => job.JOB_CODE)))
+    const usedCodes = new Set(used.map((job) => job.JOB_CODE))
+    const value = requestedNumber ?? firstFreeImportNumber(prefix, rows[0].NEXT_VALUE, usedCodes)
     const code = formatImportCode(prefix, value)
-    await replaceActiveRecords(conn, 'MERGE_PDF_FILE_SEQUENCE', MergePdfSQL.whereFileSequence(), [prefix], { NEXT_VALUE: value + 1 }, employeeCode)
+    // Temporary manual numbering: a used or cancelled number is never reused, and the sequence never moves backwards.
+    if (requestedNumber !== undefined && usedCodes.has(code)) throw new ImportCodeExistsError(`Document number ${code} has already been used.`)
+    const nextValue = Math.max(rows[0].NEXT_VALUE, value + 1)
+    if (nextValue !== rows[0].NEXT_VALUE)
+      await replaceActiveRecords(conn, 'MERGE_PDF_FILE_SEQUENCE', MergePdfSQL.whereFileSequence(), [prefix], { NEXT_VALUE: nextValue }, employeeCode)
     await replaceActiveRecords(conn, 'MERGE_PDF_JOB', MergePdfSQL.whereJob(), [jobId], { MERGE_PDF_JOB_CODE: code, MERGE_PDF_JOB_TITLE: code }, employeeCode)
     return code
   },

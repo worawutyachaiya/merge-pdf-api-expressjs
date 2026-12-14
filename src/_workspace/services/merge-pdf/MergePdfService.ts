@@ -32,7 +32,7 @@ import type {
   MergePdfPagePdfInput,
   MergePdfPublicationPdfInput,
 } from '@src/_workspace/types/merge-pdf/MergePdfInput'
-import { isExportDocument, isGeneralDocument, requiresEntryStatus04, sendsEmailDigest } from './DocumentWorkflow'
+import { getDocumentWorkflow, isExportDocument, isGeneralDocument, requiresEntryStatus04, sendsEmailDigest } from './DocumentWorkflow'
 import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import path from 'node:path'
@@ -44,7 +44,7 @@ import type { JobDetail, JobSummary, PageClassification } from '@src/_workspace/
 
 import { extractPage, mergePages, normalizeFile, stampDocumentName, type NormalizedFile } from './PdfEngine'
 import { checkOutputDirectory, publicationDirectory, publicationSharePath, publishPdf } from './PublicationStorage'
-import { FileSequenceInactiveError, formatImportCode, getImportPrefix, prefixForYear, isImportCode } from './ImportFileName'
+import { FileSequenceInactiveError, ImportCodeExistsError, formatImportCode, getImportPrefix, parseManualImportCode, prefixForYear, isImportCode } from './ImportFileName'
 import { summarizeDocumentPages } from './DocumentStatus'
 import { removePublishedPdfs } from './PublicationDeletion'
 import { classifyCombinedPdf } from './CombinedPdfClassification'
@@ -608,15 +608,19 @@ export const MergePdfService = {
   },
 
   create: async (dataItem: MergePdfCreateInput): Promise<JobDetail> => {
-    const { title: _title, reference, year } = dataItem
+    const { title: _title, reference, year, jobCode } = dataItem
     if (isExportDocument()) throw new MergePdfError('Import Export Record to reserve a draft', 400)
+    // Temporary manual numbering: Import only; Document, Domestics and General keep their own numbering.
+    const manualInput = getDocumentWorkflow() === 'COMBINATION' ? jobCode?.trim() : undefined
+    const manual = manualInput ? parseManualImportCode(manualInput, prefixForYear(year)) : undefined
+    if (manual === null) throw new MergePdfError('Enter a valid document number in IYY-NNNN format.', 400)
     const jobId = await MySQLExecute.withTransaction(async (conn) => {
       const id = await repo.insertJob(conn, randomUUID(), isGeneralDocument() ? _title.trim() || 'New document' : 'New document', reference)
       if (isGeneralDocument()) return id
       try {
-        await repo.assignImportCode(conn, id, prefixForYear(year))
+        await repo.assignImportCode(conn, id, manual?.prefix ?? prefixForYear(year), manual?.number)
       } catch (error) {
-        if (error instanceof FileSequenceInactiveError) throw new MergePdfError(error.message, 409)
+        if (error instanceof FileSequenceInactiveError || error instanceof ImportCodeExistsError) throw new MergePdfError(error.message, 409)
         throw error
       }
       return id

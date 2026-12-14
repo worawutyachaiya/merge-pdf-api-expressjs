@@ -134,6 +134,7 @@ test('category revisions retain their workflow and cannot retire the other depar
 test('export cannot accidentally allocate an import index or edit the imported identity', async () => {
   await withDocumentWorkflow('EXPORT', async () => {
     await assert.rejects(MergePdfService.create({ title: '', reference: null }), /Import Export Record/)
+    await assert.rejects(MergePdfService.create({ title: '', reference: null, year: '2026', jobCode: 'I26-0001' }), /Import Export Record/)
     await assert.rejects(MergePdfService.nextCode({  }), /reserved from Export Record/)
     await assert.rejects(MergePdfService.updateHawb({ jobId: 1, rowVersion: 1, hawb: 'changed' }), /imported Export Record identity/)
   })

@@ -13,7 +13,7 @@ import {
   id,
   version,
   previewRotation,
-  jobFields,
+  createFields,
   editFields,
   versionFields,
   completeFields,
@@ -314,8 +314,13 @@ export const MergePdfController = {
     )
   }),
   create: safe('Create Merge PDF job', async (req, res) => {
-    const fields = jobFields.parse(req.body)
-    respond(res, await MergePdfModel.create({ title: fields.title, reference: fields.reference, year: documentYearOf(fields) }), 'Create Merge PDF job', 201)
+    const fields = createFields.parse(req.body)
+    respond(
+      res,
+      await MergePdfModel.create({ title: fields.title, reference: fields.reference, year: documentYearOf(fields), jobCode: fields.jobCode }),
+      'Create Merge PDF job',
+      201
+    )
   }),
   nextCode: safe('Preview next document code', async (req, res) => {
     const year = documentYearOf(documentYearFields.parse(req.body ?? {}))

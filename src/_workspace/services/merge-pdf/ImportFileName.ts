@@ -16,3 +16,19 @@ export const getImportPrefix = (date = new Date()): string => {
 export const prefixForYear = (year?: string): string => (year ? `${annualCodeLetter()}${year.slice(2, 4)}-` : getImportPrefix())
 
 export const formatImportCode = (prefix: string, value: number): string => `${prefix}${String(value).padStart(4, '0')}`
+
+// Temporary manual Import numbering (temp/manual-import-document-number only).
+export class ImportCodeExistsError extends Error {}
+
+// NEXT_VALUE is stored as an unsigned INT and must have room for the following number.
+export const MAX_IMPORT_NUMBER = 4_294_967_294
+
+// Accepts IYY-NNNN, or only the number for the chosen year's prefix (5 → I26-0005).
+export const parseManualImportCode = (input: string, yearPrefix: string) => {
+  const text = input.trim().toUpperCase()
+  const match = /^(I\d{2}-)(\d{1,10})$/.exec(/^\d+$/.test(text) ? `${yearPrefix}${text}` : text)
+  if (!match) return null
+  const number = Number(match[2])
+  if (number < 1 || number > MAX_IMPORT_NUMBER) return null
+  return { prefix: match[1], number, code: formatImportCode(match[1], number) }
+}
