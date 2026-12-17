@@ -44,11 +44,12 @@ const location = (saved: string | null | undefined, name: string) => {
   const prefix = isExportDocument() ? 'E' : annualCodeLetter()
   const code = /^(I|ED|E|D)(\d{2})-\d+(?:_.*)?\.pdf$/i.exec(name)
   if (!code || code[1].toUpperCase() !== prefix) throw new Error('Invalid PDF document year or workflow')
-  const year = '20' + code[2]
-  const linuxDirectory = (pm.mount.startsWith('/') ? path.posix : path.win32).join(pm.mount, ...pm.parts, year)
-  const uncDirectory = path.win32.join(pm.share, ...pm.parts, year)
+  const yearFolder = `20${code[2]}${process.env.NODE_ENV === 'uat' ? '-test' : ''}`
+  const linuxDirectory = (pm.mount.startsWith('/') ? path.posix : path.win32).join(pm.mount, ...pm.parts, yearFolder)
+  const uncDirectory = path.win32.join(pm.share, ...pm.parts, yearFolder)
   const directory = pm.output === pm.mount ? linuxDirectory : uncDirectory
-  if (saved && !matches(saved, linuxDirectory, name) && !matches(saved, uncDirectory, name)) throw new Error('The saved PDF path is outside its configured workflow and year')
+  if (saved && !matches(saved, linuxDirectory, name) && !matches(saved, uncDirectory, name))
+    throw new Error('The saved PDF path is outside its configured environment, workflow and year')
   return { directory, unc: path.win32.join(uncDirectory, name), pm }
 }
 
