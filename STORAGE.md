@@ -126,20 +126,22 @@ the set's Inv Date. If an Excel update would leave no invoices, it is rejected w
 
 Export Save & Complete and Save Changes use the existing PDF editor, required document settings,
 Status 04 confirmation, stamping, revision and share-publication workflow. They preserve the imported
-index and use `index_HAWB_Invoice.pdf` as the output name in `MERGE_PDF_OUTPUT_DIR`, with the invoice list
+index and use `index_HAWB_Invoice.pdf` as the output name in the configured Export folder, with the invoice list
 in the Invoice part of the one merged PDF for the set. Unsafe filename
 characters are replaced and names longer than 180 UTF-8 bytes are shortened; those names also include
 the stable job ID to distinguish them. Export never allocates an Import sequence or queues email.
 `/export-control/settings` manages its own document types and order, without email settings.
 
-The checked-in environment files currently send both Import and Export PDFs to
-`\\192.168.14.35\C12_PM-Support\MergePDF_TEST`. UAT uses the corresponding Linux mount
-`/mnt/C12_PM-Support/MergePDF_TEST`; the Windows share variable supplies the path displayed to users.
-`MERGE_PDF_OUTPUT_DIR` selects the write location for new publications, with
-`MERGE_PDF_WINDOWS_SHARE_DIR` and `MERGE_PDF_LINUX_MOUNT_DIR` describing the same share on each OS.
-There is no separate Export output directory. Existing publications retain their recorded locations
-when edited or restored. Even `.env.production` currently points to the `MergePDF_TEST` folder;
-configure the intended deployment environment before using a different share.
+The five mode files use the existing OUTPUT_DIR, LINUX_MOUNT_DIR and WINDOWS_SHARE_DIR pattern.
+MERGE_PDF_PM_OUTPUT_DIR selects the PM share root. MERGE_PDF_PM_LINUX_MOUNT_DIR and
+MERGE_PDF_PM_WINDOWS_SHARE_DIR map it between Linux and Windows. MERGE_PDF_IMPORT_SUBDIR and
+MERGE_PDF_EXPORT_SUBDIR are the existing folders under that share. All three Export menus use Export.
+UAT and Production use s01_pm for first publication. Linux requires the matching writable CIFS mount.
+A document numbered I25-0001 uses 2025, including when completed later. Only the year folder is created.
+Development, SIT and Azure leave all five PM values blank and keep the flat MergePDF_TEST directory.
+All modes retain the original MERGE_PDF_OUTPUT_DIR and its mapping for previously published test files.
+A saved path outside the configured directories is rejected for publication and deletion.
+Run node --import tsx --test tests/publication-paths.test.ts with temporary files and a mocked email request.
 
 Run `npm run test:export-control` for workbook grouping, repeated-import behavior, audit/revisions,
 workflow isolation, filenames and a real PDF complete/revise/cancel/restore test in a temporary folder.
@@ -197,11 +199,9 @@ When building on the server, upload the full `src` directory, including `src/ass
 
 The bundled Sarabun files are from [Google Fonts](https://github.com/google/fonts/tree/e774067705989f0bcb5e32eb0e8f76c24d679f92/ofl/sarabun).
 
-Set MERGE_PDF_OUTPUT_DIR to the output folder. The current environment files specify
-`\\192.168.14.35\C12_PM-Support\MergePDF_TEST`. The account running the API needs permission
-to read, create, rename and delete files there. Restart the API after environment changes.
-
-Set MERGE_PDF_LINUX_MOUNT_DIR and MERGE_PDF_WINDOWS_SHARE_DIR to the Linux mount and Windows UNC path for the same share in each API environment file. MERGE_PDF_OUTPUT_DIR remains the path used by the API host. The API translates saved paths between these configured directories and returns the UNC path for the UI. Restart the API after changing these settings.
+The account running the API must be able to create the year folder and read, create, rename and delete files.
+Confirm both PM parent folders already exist. The UI and Import digest use the Windows share path.
+Restart the API after deploying the matching environment settings and build.
 
 New drafts automatically reserve IYY-NNNN names (I26-0001, I26-0002, ...) from a locked annual
 sequence per Asia/Bangkok year, the same yearly scheme as Export indexes; the month is not part of
@@ -349,11 +349,8 @@ but before its delivery status is saved can cause a duplicate on retry.
 
 Configuration follows masterdata: shared API application settings live in `.env`, database connection
 settings live in each `.env.<mode>`, and connections use the generic prefix argument to `connection`.
-Frontend application identity lives in `.env`; endpoint URLs live in each `.env.<mode>`. Development
-connection values and the PDF output path have been copied to SIT, UAT, Production and Azure at the
-user's request. Environment labels/modes still correspond to their files. `MERGE_PDF_OUTPUT_DIR` is
-required; the output location is not hardcoded in the storage service. All modes currently share the same
-Merge PDF database and output folder.
+Frontend application identity lives in `.env`; endpoint URLs live in each `.env.<mode>`. All modes currently share the same Merge PDF database.
+Review unfinished test drafts and the email queue before activation. PM output is enabled in UAT and Production only.
 
 
 ## Export Documents: Oversea, Document and Domestics

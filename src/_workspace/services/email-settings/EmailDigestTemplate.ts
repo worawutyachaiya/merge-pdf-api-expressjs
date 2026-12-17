@@ -1,3 +1,4 @@
+import { publicationSharePath } from '../merge-pdf/PublicationStorage'
 import type { DigestRecipientRow, DigestItemRow } from '@src/_workspace/types/email-settings/EmailSettings'
 
 const escapeHtml = (value: string): string =>
@@ -40,6 +41,7 @@ export const sendDigestEmail = async (recipient: DigestRecipientRow, items: Dige
   if (!url) throw new Error('MERGE_PDF_MAIL_API_URL is required')
   const submissionDate = formatSubmissionDate(date)
   const rows = items
+    .map((item) => ({ ...item, NETWORK_PATH: publicationSharePath(item.NETWORK_PATH) ?? item.NETWORK_PATH }))
     .map(
       (item, index) => `<tr>
     <td style="border-bottom:1px solid #e5e7eb;padding:11px 10px;text-align:center;color:#4b5563">${index + 1}</td>
