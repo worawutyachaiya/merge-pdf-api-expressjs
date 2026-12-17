@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { lstat, readFile, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
-import { getOutputDirectory, publicationDirectory } from './PublicationStorage'
+import { publicationDirectory } from './PublicationStorage'
 
 export interface DeletionFile {
   OUTPUT_FILE_NAME: string
@@ -12,11 +12,11 @@ export interface DeletionFile {
 
 // Rows arrive newest first: several publication versions can share one path.
 export const removePublishedPdfs = async (files: DeletionFile[]): Promise<() => Promise<void>> => {
-  const directory = path.resolve(getOutputDirectory())
   const unique = new Map<string, DeletionFile>()
   for (const file of files) {
     if (!file.NETWORK_PATH) continue
-    const target = path.resolve(publicationDirectory(file.NETWORK_PATH), path.win32.basename(file.NETWORK_PATH))
+    const directory = path.resolve(await publicationDirectory(file.NETWORK_PATH, file.OUTPUT_FILE_NAME, 'delete'))
+    const target = path.resolve(directory, path.win32.basename(file.NETWORK_PATH))
     if (path.dirname(target) !== directory || path.basename(target) !== file.OUTPUT_FILE_NAME || path.extname(target).toLowerCase() !== '.pdf') {
       throw new Error('The saved PDF path is outside the configured output folder. Contact your administrator.')
     }

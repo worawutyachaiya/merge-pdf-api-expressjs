@@ -309,7 +309,7 @@ export const MergePdfService = {
         if (!isExportDocument() && previous && !isImportCode(job.JOB_CODE)) throw new MergePdfError('This document uses a legacy filename. Contact your administrator.', 409)
         const code = isExportDocument() ? exportIndex(job) : isImportCode(job.JOB_CODE) ? job.JOB_CODE : await repo.assignImportCode(conn, jobId, getImportPrefix())
         const fileName = isExportDocument() ? exportPdfFileName(job) : `${code}.pdf`
-        const directory = publicationDirectory(previous?.NETWORK_PATH)
+        const directory = await publicationDirectory(previous?.NETWORK_PATH, fileName)
         await checkOutputDirectory(directory)
         // Rebuild from source PDFs so moving the stamp replaces its old position.
         const blobs = await repo.getAllPdfBytes(conn, jobId)
@@ -681,7 +681,7 @@ export const MergePdfService = {
         await repo.restoreJob(conn, jobId, expectedVersion)
         const publication = await repo.getLatestPublished(jobId, conn)
         if (publication && !isGeneralDocument()) {
-          const directory = publicationDirectory(publication.NETWORK_PATH)
+          const directory = await publicationDirectory(publication.NETWORK_PATH, publication.OUTPUT_FILE_NAME)
           await checkOutputDirectory(directory)
           const target = path.join(directory, publication.OUTPUT_FILE_NAME)
           const exists = await readFile(target)
@@ -853,7 +853,7 @@ export const MergePdfService = {
           publicationId: pending.PUBLICATION_ID,
           pdf: pending.OUTPUT_PDF_BYTES,
           fileName: pending.OUTPUT_FILE_NAME,
-          directory: publicationDirectory(pending.NETWORK_PATH),
+          directory: await publicationDirectory(pending.NETWORK_PATH, pending.OUTPUT_FILE_NAME),
           overwrite: !!current.LAST_COMPLETED_AT,
         }
       : await MySQLExecute.withTransaction(async (conn) => {
@@ -864,7 +864,6 @@ export const MergePdfService = {
           const blobs = await repo.getAllPdfBytes(conn, jobId)
           const version = await repo.allocateNextPublicationVersion(conn, jobId)
           const previous = await repo.getLatestPublished(jobId, conn)
-          const outputDirectory = publicationDirectory(previous?.NETWORK_PATH)
           if (requiredCategoryIds.some((categoryId) => !pages.some((page) => page.CATEGORY_ID === categoryId))) {
             throw new MergePdfError('Add pages for all required document types before completing', 400)
           }
@@ -874,11 +873,6 @@ export const MergePdfService = {
             throw new MergePdfError(isExportDocument() ? 'Every export entry must have status 04' : 'Every import entry must have status 04', 400)
           }
           if (pages.length === 0) throw new MergePdfError('Add at least one page', 400)
-          try {
-            await checkOutputDirectory(outputDirectory)
-          } catch (error) {
-            throw new MergePdfError(error instanceof Error ? error.message : 'PDF output folder is unavailable', 503)
-          }
           const pdf = await mergePages(
             pages.map((page) => ({
               documentId: page.DOCUMENT_ID,
@@ -903,6 +897,13 @@ export const MergePdfService = {
           }
           const stampedPdf = await stampDocumentName(pdf, code, jobStampCoordinates(job))
           const fileName = isExportDocument() ? exportPdfFileName(job) : `${code}.pdf`
+          let outputDirectory: string
+          try {
+            outputDirectory = await publicationDirectory(previous?.NETWORK_PATH, fileName)
+            await checkOutputDirectory(outputDirectory)
+          } catch (error) {
+            throw new MergePdfError(error instanceof Error ? error.message : 'PDF output folder is unavailable', 503)
+          }
           if (fields && !isExportDocument()) await repo.updateJob(conn, jobId, code, fields.reference)
           const publicationId = await repo.insertPublication(conn, jobId, version, fileName, stampedPdf, sha256(stampedPdf), pages.length, path.join(outputDirectory, fileName))
           return { publicationId, pdf: stampedPdf, fileName, directory: outputDirectory, overwrite: !!previous }
