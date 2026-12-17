@@ -137,7 +137,9 @@ MERGE_PDF_PM_OUTPUT_DIR selects the PM share root. MERGE_PDF_PM_LINUX_MOUNT_DIR 
 MERGE_PDF_PM_WINDOWS_SHARE_DIR map it between Linux and Windows. MERGE_PDF_IMPORT_SUBDIR and
 MERGE_PDF_EXPORT_SUBDIR are the existing folders under that share. All three Export menus use Export.
 UAT and Production use s01_pm for first publication. Linux requires the matching writable CIFS mount.
-A document numbered I25-0001 uses 2025, including when completed later. Only the year folder is created.
+Only the document year folder is created. With NODE_ENV=uat, Import and all Export menus append -test.
+For example, I26-0001 uses 2026-test in UAT and 2026 in Production, even when completed later.
+Saved PM paths from the other environment are rejected on edit, retry, restore and deletion.
 Development, SIT and Azure leave all five PM values blank and keep the flat MergePDF_TEST directory.
 All modes retain the original MERGE_PDF_OUTPUT_DIR and its mapping for previously published test files.
 A saved path outside the configured directories is rejected for publication and deletion.

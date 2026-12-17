@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import { withDocumentWorkflow } from '../src/_workspace/services/merge-pdf/DocumentWorkflow'
 import { hasPmMount, publicationDirectory, publicationSharePath, checkOutputDirectory, publishPdf } from '../src/_workspace/services/merge-pdf/PublicationStorage'
 import { removePublishedPdfs } from '../src/_workspace/services/merge-pdf/PublicationDeletion'
@@ -17,10 +17,12 @@ test('PM requires a live writable CIFS mount of the correct share', () => {
     assert.equal(hasPmMount(wrong, '/mnt/pm', unc), false)
 })
 
-test('annual PM publication, legacy files and Windows links', async (t) => {
+const checkAnnualPublication = async (t: TestContext, mode: 'uat' | 'production') => {
+  const suffix = mode === 'uat' ? '-test' : ''
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'imex-paths-'))
   const old = path.join(root, 'Test')
   const settings = {
+    NODE_ENV: mode,
     MERGE_PDF_OUTPUT_DIR: old,
     MERGE_PDF_LINUX_MOUNT_DIR: '/mnt/test',
     MERGE_PDF_WINDOWS_SHARE_DIR: '\\\\fileserver\\old',
@@ -57,8 +59,14 @@ test('annual PM publication, legacy files and Windows links', async (t) => {
     ['EXPORT_DOMESTIC', 'D26-0001.pdf', '2026', settings.MERGE_PDF_EXPORT_SUBDIR],
   ] as const) {
     await withDocumentWorkflow(workflow, async () => {
-      const dir = path.join(root, sub, year)
-      const link = path.win32.join(unc, sub, year, name)
+      const dir = path.join(root, sub, year + suffix)
+      const link = path.win32.join(unc, sub, year + suffix, name)
+      const otherFolder = mode === 'uat' ? year : year + '-test'
+      for (const other of [path.join(root, sub, otherFolder, name), path.win32.join(unc, sub, otherFolder, name)]) {
+        await assert.rejects(publicationDirectory(other, name), /outside/)
+        await assert.rejects(publicationDirectory(other, name, 'delete'), /outside/)
+        assert.equal(publicationSharePath(other), null)
+      }
       assert.equal(await publicationDirectory(null, name), dir)
       await checkOutputDirectory(dir)
       const bytes = Buffer.from('test')
@@ -78,7 +86,7 @@ test('annual PM publication, legacy files and Windows links', async (t) => {
   assert.equal(await publicationDirectory(legacy, 'I25-0010.pdf'), old)
   assert.equal(publicationSharePath(legacy), '\\\\fileserver\\old\\I25-0010.pdf')
   await assert.rejects(publicationDirectory(null, 'E26-0001_HAWB_INV.pdf'))
-  await assert.rejects(publicationDirectory(path.join(root, 'Export/Status04/2025/I25-0010.pdf'), 'I25-0010.pdf'))
+  await assert.rejects(publicationDirectory(path.join(root, settings.MERGE_PDF_EXPORT_SUBDIR, '2025' + suffix, 'I25-0010.pdf'), 'I25-0010.pdf'))
   await assert.rejects(withDocumentWorkflow('GENERAL', () => publicationDirectory(null, 'I25-0010.pdf')))
   let html = ''
   t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
@@ -88,19 +96,25 @@ test('annual PM publication, legacy files and Windows links', async (t) => {
   await sendDigestEmail(
     { RECIPIENT_EMAIL: 'test@example.invalid' } as Parameters<typeof sendDigestEmail>[0],
     [
-      { JOB_CODE: 'I25-0010', OUTPUT_FILE_NAME: 'I25-0010.pdf', NETWORK_PATH: path.join(root, 'Import/Entry PDFs/2025/I25-0010.pdf'), PUBLISH_DATE: new Date() } as Parameters<
-        typeof sendDigestEmail
-      >[1][number],
+      {
+        JOB_CODE: 'I25-0010',
+        OUTPUT_FILE_NAME: 'I25-0010.pdf',
+        NETWORK_PATH: path.join(root, settings.MERGE_PDF_IMPORT_SUBDIR, '2025' + suffix, 'I25-0010.pdf'),
+        PUBLISH_DATE: new Date(),
+      } as Parameters<typeof sendDigestEmail>[1][number],
     ],
     '2026-01-01'
   )
-  assert.ok(html.includes('file://fileserver/pm/Import/Entry%20PDFs/2025/I25-0010.pdf'))
+  assert.ok(html.includes(`file://fileserver/pm/Import/Entry%20PDFs/2025${suffix}/I25-0010.pdf`))
   delete process.env.MERGE_PDF_EXPORT_SUBDIR
   await assert.rejects(publicationDirectory(null, 'I25-0010.pdf'), /configuration/)
   for (const key of Object.keys(settings)) if (/^MERGE_PDF_(PM_|IMPORT_|EXPORT_)/.test(key)) process.env[key] = ''
   assert.equal(await publicationDirectory(null, 'I25-0010.pdf'), old)
-  const realPath = path.join(root, 'Import/Entry PDFs/2025/I25-0010.pdf')
-  await assert.rejects(publicationDirectory(realPath, 'I25-0010.pdf'), /unrecognized/)
-  await assert.rejects(publicationDirectory(realPath, 'I25-0010.pdf', 'delete'), /unrecognized/)
-  assert.equal(publicationSharePath(realPath), null)
-})
+  const pmPath = path.join(root, settings.MERGE_PDF_IMPORT_SUBDIR, '2025' + suffix, 'I25-0010.pdf')
+  await assert.rejects(publicationDirectory(pmPath, 'I25-0010.pdf'), /unrecognized/)
+  await assert.rejects(publicationDirectory(pmPath, 'I25-0010.pdf', 'delete'), /unrecognized/)
+  assert.equal(publicationSharePath(pmPath), null)
+}
+
+test('Production uses YYYY for PM files and links and rejects UAT paths', (t) => checkAnnualPublication(t, 'production'))
+test('UAT uses YYYY-test for PM files and links and rejects Production paths', (t) => checkAnnualPublication(t, 'uat'))
