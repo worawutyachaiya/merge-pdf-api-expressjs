@@ -2,6 +2,7 @@ import { Router } from 'express'
 
 import mergePdfRoutes, { createMergePdfRouter } from './routes/merge-pdf/MergePdfRoutes'
 import emailSettingsRoutes from './routes/email-settings/EmailSettingsRoutes'
+import userTeamRoutes from './routes/user-teams/UserTeamRoutes'
 import settingsRoutes from './routes/settings/SettingsRoutes'
 import { SettingsController } from './controllers/settings/SettingsController'
 import { withDocumentWorkflow, type DocumentWorkflow } from './services/merge-pdf/DocumentWorkflow'
@@ -20,6 +21,7 @@ const readOnlyDocumentTypes = (workflow: DocumentWorkflow) => {
 Routers.use('/settings', settingsRoutes)
 
 Routers.use('/email-settings', emailSettingsRoutes)
+Routers.use('/user-teams', userTeamRoutes)
 Routers.use('/merge-pdf', mergePdfRoutes)
 Routers.use('/general-documents', createMergePdfRouter('GENERAL'))
 Routers.use('/export-control/settings', (_req, _res, next) => withDocumentWorkflow('EXPORT', next), settingsRoutes)
