@@ -896,3 +896,24 @@ test('the Export Record template is an empty Export Record sheet the importer ac
   assert.equal(reservations[0].index, 'E26-0005')
   assert.equal(reservations[0].hawb, '0012345')
 })
+
+test('UAT: Download template works without an employee code and only in Oversea', async (t) => {
+  const app = express()
+  for (const workflow of ['EXPORT', 'EXPORT_DOCUMENT', 'EXPORT_DOMESTIC', 'COMBINATION'] as const) app.use(`/${workflow}`, createMergePdfRouter(workflow))
+  const server = app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve()))))
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  // ปุ่มในหน้าจอส่ง POST เปล่า ไม่มี UPDATE_BY เพราะไม่ได้แก้ข้อมูล
+  const response = await fetch(`http://127.0.0.1:${address.port}/EXPORT/export-record/template`, { method: 'POST' })
+  assert.equal(response.status, 200, await response.clone().text())
+  assert.match(response.headers.get('content-type') ?? '', /spreadsheetml/)
+  assert.match(response.headers.get('content-disposition') ?? '', /Export_Record_Template\.xlsx/)
+  const book = XLSX.read(Buffer.from(await response.arrayBuffer()), { type: 'buffer' })
+  assert.deepEqual(book.SheetNames, ['Export Record'])
+  for (const workflow of ['EXPORT_DOCUMENT', 'EXPORT_DOMESTIC', 'COMBINATION']) {
+    const other = await fetch(`http://127.0.0.1:${address.port}/${workflow}/export-record/template`, { method: 'POST' })
+    assert.equal(other.status, 404, workflow)
+  }
+})
