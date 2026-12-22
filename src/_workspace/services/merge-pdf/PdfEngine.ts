@@ -7,6 +7,7 @@ import { PDFDocument, PDFName, PDFNumber, degrees, StandardFonts, rgb, pushGraph
 import sharp from 'sharp'
 import { DEFAULT_STAMP_FONT_SIZE, STAMP_COORDINATE_MAX, STAMP_COORDINATE_MIN, stampVerticalMetrics, stampOffset, type StampCoordinates } from './StampCoordinates'
 import type { PageAnnotation, PageCover } from './PageAnnotations'
+import { DEFAULT_PAGE_LAYOUT, isDefaultPageLayout, pageLayoutMatrix, type PageLayout } from './PageLayout'
 import { loadPdfJs } from './PdfJs'
 import { isStandardFont, isSystemFont, type TextStyle } from './TextFormatting'
 import { loadSystemIndexFont } from './SystemIndexFonts'
@@ -109,19 +110,43 @@ const applyDeskew = (page: import('pdf-lib').PDFPage, angle: number): void => {
   page.node.wrapContentStreams(start, end)
 }
 
-const copyEditedPage = async (output: PDFDocument, source: PDFDocument, sourcePageNumber: number, rotationDegrees: number, deskewDegrees = 0) => {
+// ห่อทับ Deskew เพื่อให้ย่อขยาย/เลื่อนหลังจากแก้เอียงแล้ว และยังเป็น vector เหมือนเดิม
+const applyLayout = (page: import('pdf-lib').PDFPage, layout: PageLayout): void => {
+  if (isDefaultPageLayout(layout)) return
+  const matrix = pageLayoutMatrix(layout, page.getCropBox())
+  page.node.normalize()
+  const start = page.doc.context.register(page.doc.context.contentStream([pushGraphicsState(), concatTransformationMatrix(...matrix)]))
+  const end = page.doc.context.register(page.doc.context.contentStream([popGraphicsState()]))
+  page.node.wrapContentStreams(start, end)
+}
+
+const copyEditedPage = async (
+  output: PDFDocument,
+  source: PDFDocument,
+  sourcePageNumber: number,
+  rotationDegrees: number,
+  deskewDegrees = 0,
+  layout: PageLayout = DEFAULT_PAGE_LAYOUT
+) => {
   if (sourcePageNumber < 1 || sourcePageNumber > source.getPageCount()) throw new Error('Invalid source page number')
   const [page] = await output.copyPages(source, [sourcePageNumber - 1])
   applyDeskew(page, deskewDegrees)
+  applyLayout(page, layout)
   applyRotation(page, rotationDegrees)
   output.addPage(page)
   return page
 }
 
-export const extractPage = async (bytes: Buffer, sourcePageNumber: number, rotationDegrees: number, deskewDegrees = 0): Promise<Buffer> => {
+export const extractPage = async (
+  bytes: Buffer,
+  sourcePageNumber: number,
+  rotationDegrees: number,
+  deskewDegrees = 0,
+  layout: PageLayout = DEFAULT_PAGE_LAYOUT
+): Promise<Buffer> => {
   const source = await PDFDocument.load(bytes)
   const output = await PDFDocument.create()
-  await copyEditedPage(output, source, sourcePageNumber, rotationDegrees, deskewDegrees)
+  await copyEditedPage(output, source, sourcePageNumber, rotationDegrees, deskewDegrees, layout)
   return Buffer.from(await output.save())
 }
 
@@ -164,7 +189,7 @@ const addCoveredPage = async (output: PDFDocument, bytes: Buffer, covers: readon
 }
 
 export const mergePages = async (
-  pages: readonly { documentId: number; sourcePageNumber: number; rotationDegrees: number; deskewDegrees?: number; annotations?: readonly PageAnnotation[] }[],
+  pages: readonly { documentId: number; sourcePageNumber: number; rotationDegrees: number; deskewDegrees?: number; layout?: PageLayout; annotations?: readonly PageAnnotation[] }[],
   documents: ReadonlyMap<number, Buffer>,
   documentName?: string,
   stampCoordinates: StampCoordinates = { x: 1, y: 0 }
@@ -184,7 +209,7 @@ export const mergePages = async (
     const annotations = page.annotations ?? []
     const covers = annotations.filter((item): item is PageCover => item.kind === 'cover')
     const target = covers.length ? await PDFDocument.create() : output
-    const edited = await copyEditedPage(target, source, page.sourcePageNumber, page.rotationDegrees, page.deskewDegrees)
+    const edited = await copyEditedPage(target, source, page.sourcePageNumber, page.rotationDegrees, page.deskewDegrees, page.layout)
     const exported = covers.length ? await addCoveredPage(output, Buffer.from(await target.save()), covers) : edited
     await drawEStamps(output, exported, annotations, images)
   }
@@ -206,9 +231,11 @@ const drawEStamps = async (pdf: PDFDocument, page: PDFPage, annotations: readonl
       images.set(item.image, image)
     }
     // Match object-fit: contain in the editor, including the page's intrinsic rotation.
-    const boundsWidth = item.width * visualWidth, boundsHeight = item.height * visualHeight
+    const boundsWidth = item.width * visualWidth,
+      boundsHeight = item.height * visualHeight
     const fit = Math.min(boundsWidth / image.width, boundsHeight / image.height)
-    const width = image.width * fit, height = image.height * fit
+    const width = image.width * fit,
+      height = image.height * fit
     const vx = item.x * visualWidth + (boundsWidth - width) / 2
     const vy = visualHeight - item.y * visualHeight - (boundsHeight + height) / 2
     page.drawImage(image, { ...toPdf(vx, vy), width, height, rotate: degrees(rotation) })
@@ -263,7 +290,7 @@ const embedIndexFont = async (pdf: PDFDocument, style: TextStyle) => {
   const file = `${family}-latin-${style.bold ? 700 : 400}-${style.italic ? 'italic' : 'normal'}.woff`
   let bytes = indexFontBytes.get(file)
   if (!bytes) {
-    bytes = readFile(require.resolve(`@fontsource/${family}/files/${file}`)).catch(error => {
+    bytes = readFile(require.resolve(`@fontsource/${family}/files/${file}`)).catch((error) => {
       indexFontBytes.delete(file)
       throw error
     })
@@ -289,8 +316,7 @@ const drawDocumentName = async (pdf: PDFDocument, name: string, position: StampC
   const { width: visualWidth, height: visualHeight, rotation, toPdf } = visualPageGeometry(page)
   const margin = 18
   const { x, y } = position
-  if (![x, y].every((value) => Number.isFinite(value) && value >= STAMP_COORDINATE_MIN && value <= STAMP_COORDINATE_MAX))
-    throw new Error('Invalid stamp coordinates')
+  if (![x, y].every((value) => Number.isFinite(value) && value >= STAMP_COORDINATE_MIN && value <= STAMP_COORDINATE_MAX)) throw new Error('Invalid stamp coordinates')
   const { baseline, height } = stampVerticalMetrics(size, style)
   const vx = stampOffset(x, Math.max(0, visualWidth - width), margin, margin)
   const top = stampOffset(y, Math.max(0, visualHeight - height), margin + size - baseline, margin + baseline - height)

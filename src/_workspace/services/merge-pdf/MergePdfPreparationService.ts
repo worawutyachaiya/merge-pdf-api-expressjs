@@ -63,8 +63,8 @@ export const MergePdfPreparationService = {
   },
 
   preparedPagePreview: async (dataItem: MergePdfPreparedPagePreviewInput) => {
-    const { bytes, page, rotation, deskew } = dataItem
-    return extractPage(bytes, page, rotation, deskew)
+    const { bytes, page, rotation, deskew, layout } = dataItem
+    return extractPage(bytes, page, rotation, deskew, layout)
   },
 
   thumbnail: async (dataItem: MergePdfThumbnailInput) => {

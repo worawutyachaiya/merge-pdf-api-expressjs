@@ -1,6 +1,11 @@
 import * as XLSX from 'xlsx'
 import type {
-  ExportRecordCell, ExportRecordGroup, ExportRecordInvoice, ExportRecordIssue, ExportRecordReservation, ExportRecordWorkbook,
+  ExportRecordCell,
+  ExportRecordGroup,
+  ExportRecordInvoice,
+  ExportRecordIssue,
+  ExportRecordReservation,
+  ExportRecordWorkbook,
 } from '@src/_workspace/types/merge-pdf/ExportRecord'
 
 const text = (cell: ExportRecordCell | null | undefined): string => (cell && cell.type !== 'e' && cell.value !== null ? String(cell.value).trim() : '')
@@ -17,8 +22,7 @@ const parseDate = (cell: ExportRecordCell | null | undefined, date1904?: boolean
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
 }
 
-const invoiceDateColumn = (workbook: ExportRecordWorkbook) =>
-  workbook.columns.findIndex((column) => column.headers.some((name) => header(name) === 'invdate'))
+const invoiceDateColumn = (workbook: ExportRecordWorkbook) => workbook.columns.findIndex((column) => column.headers.some((name) => header(name) === 'invdate'))
 
 export const exportRecordInvoiceDate = (workbook: ExportRecordWorkbook): string | null => {
   const column = invoiceDateColumn(workbook)
@@ -64,8 +68,8 @@ export const exportRecordInvoices = (workbook: ExportRecordWorkbook): ExportReco
 
 export const formatExportIndex = (year: string, number: string) => `E${year.slice(-2)}-${number.padStart(4, '0')}`
 
-export const exportRecordKey = (record: { index: string; hawb: string }) =>
-  JSON.stringify([record.index, record.hawb.trim().toUpperCase()])
+// UAT: 1 Index ผูกกับ 1 HAWB ถ้า HAWB เปลี่ยนให้แก้ HAWB ของ Index เดิม จึงใช้ Index อย่างเดียวเป็นตัวระบุ
+export const exportRecordKey = (record: { index: string }) => JSON.stringify([record.index])
 
 export const groupExportRecord = (workbook: ExportRecordWorkbook) => {
   const groups = new Map<string, ExportRecordGroup>()
@@ -135,27 +139,29 @@ export const reserveExportRecord = (workbook: ExportRecordWorkbook) => {
     const dateRows = group.rows.filter((row) => text(row.cells[dateColumn]) !== '')
     const invalidDates = dateRows.filter((row) => !parseDate(row.cells[dateColumn], workbook.date1904))
     if (invalidDates.length) {
-      for (const row of invalidDates) issues.push({
-        rowNumber: row.rowNumber,
-        message: 'Inv Date must be a valid date',
-        number: group.number,
-        hawb: group.hawb,
-        summary: 'Invalid Inv Date',
-        details: [{ label: row.cells[dateColumn]?.text ?? '', rows: [row.rowNumber] }],
-      })
+      for (const row of invalidDates)
+        issues.push({
+          rowNumber: row.rowNumber,
+          message: 'Inv Date must be a valid date',
+          number: group.number,
+          hawb: group.hawb,
+          summary: 'Invalid Inv Date',
+          details: [{ label: row.cells[dateColumn]?.text ?? '', rows: [row.rowNumber] }],
+        })
       continue
     }
     const invoices = exportRecordInvoices(data)
     const missingDates = invoices.filter((entry) => !entry.date)
     if (missingDates.length) {
-      for (const entry of missingDates) issues.push({
-        rowNumber: entry.firstRow,
-        message: `Inv Date is missing for invoice ${entry.number} in No. ${group.number} / ${group.hawb}. All invoices in the set must have the same date.`,
-        number: group.number,
-        hawb: group.hawb,
-        summary: 'Missing Inv Date',
-        details: [{ label: entry.number, rows: [entry.firstRow] }],
-      })
+      for (const entry of missingDates)
+        issues.push({
+          rowNumber: entry.firstRow,
+          message: `Inv Date is missing for invoice ${entry.number} in No. ${group.number} / ${group.hawb}. All invoices in the set must have the same date.`,
+          number: group.number,
+          hawb: group.hawb,
+          summary: 'Missing Inv Date',
+          details: [{ label: entry.number, rows: [entry.firstRow] }],
+        })
       continue
     }
     const invoiceDate = exportRecordInvoiceDate(data)
@@ -201,5 +207,24 @@ export const reserveExportRecord = (workbook: ExportRecordWorkbook) => {
       data,
     })
   }
-  return { reservations, issues }
+  // UAT: 1 Index ต้องมี HAWB เดียว ถ้าไฟล์ให้ Index เดียวกันกับหลาย HAWB ให้ user แก้ไฟล์ แทนการเดาว่าแถวไหนถูก
+  // เช็คหลังคำนวณ Index เพราะ No เดียวกันคนละปีของ Inv Date เป็นคนละ Index ได้
+  const byIndex = new Map<string, ExportRecordReservation[]>()
+  for (const reservation of reservations) byIndex.set(reservation.index, [...(byIndex.get(reservation.index) ?? []), reservation])
+  const conflicts = new Set<string>()
+  for (const [index, shared] of byIndex) {
+    if (shared.length < 2) continue
+    conflicts.add(index)
+    const hawbs = shared.map((reservation) => reservation.hawb).join(', ')
+    for (const reservation of shared)
+      issues.push({
+        rowNumber: reservation.data.rows[0].rowNumber,
+        message: `Index ${index} (No ${reservation.number}) has more than one HAWB: ${hawbs}. One index can have only one HAWB.`,
+        number: reservation.number,
+        hawb: reservation.hawb,
+        summary: 'More than one HAWB',
+        details: [{ label: reservation.hawb, rows: reservation.data.rows.map((row) => row.rowNumber) }],
+      })
+  }
+  return { reservations: reservations.filter((reservation) => !conflicts.has(reservation.index)), issues }
 }

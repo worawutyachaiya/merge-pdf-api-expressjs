@@ -35,9 +35,29 @@ export const createMergePdfRouter = (workflow: DocumentWorkflow = 'COMBINATION')
     })
   }
 
+  // อัปโหลดหลาย Index พร้อมกัน: จำกัดจำนวนไฟล์ให้เท่ากับหน้า editor เพื่อคุมหน่วยความจำ
+  const bulkUpload = multer({ storage: multer.memoryStorage(), limits: { files: 20, fileSize: 20 * 1024 * 1024, fields: 2 } })
+  const receiveBulkFiles = (req: Request, res: Response, next: NextFunction): void => {
+    bulkUpload.array('files', 20)(req, res, (error) => {
+      if (error) {
+        res.status(400).json({
+          Status: false,
+          Message: 'Upload at most 20 PDFs of up to 20 MiB each',
+          ResultOnDb: [],
+          MethodOnDb: 'Upload Export PDFs by index',
+          TotalCountOnDb: 0,
+        })
+        return
+      }
+      next()
+    })
+  }
+
   if (workflow === 'EXPORT') {
     router.post('/export-record/preview', receiveFile, MergePdfController.previewExportRecord)
     router.post('/export-record/import', receiveFile, MergePdfController.importExportRecord)
+    router.post('/export-record/template', MergePdfController.exportRecordTemplate)
+    router.post('/jobs/bulk-documents', receiveBulkFiles, MergePdfController.bulkUploadExportDocuments)
     router.post('/jobs/:jobId/export-record', MergePdfController.updateExportRecord)
     router.post('/jobs/export-data', MergePdfController.exportData)
   }

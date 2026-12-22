@@ -47,6 +47,9 @@ interface PageSourceRow extends RowDataPacket {
   SOURCE_PAGE_NUMBER: number
   ROTATION_DEGREES: number
   DESKEW_DEGREES: number
+  CONTENT_SCALE_PERCENT: number
+  CONTENT_OFFSET_X: number
+  CONTENT_OFFSET_Y: number
   NORMALIZED_PDF_BYTES: Buffer
 }
 interface PageThumbnailRow extends RowDataPacket {
@@ -408,6 +411,19 @@ export const MergePdfDataService = {
     )
   },
 
+  // UAT Export: เอกสารที่ Complete แล้วกลับเป็น Draft ได้ ไฟล์ที่ publish ไว้ยังอยู่ และจะถูกแทนที่เมื่อ Complete ใหม่
+  // ต้องล้าง LAST_COMPLETE_DATE ด้วย เพราะทุกกฎในระบบถือว่ามีค่านี้ = Completed
+  reopenAsDraft: async (conn: PoolConnection, jobId: number): Promise<void> => {
+    await replaceActiveRecords(
+      conn,
+      'MERGE_PDF_JOB',
+      MergePdfSQL.whereJob(),
+      [jobId],
+      { STATUS: 'DRAFT', ROW_VERSION: revisionSql(MergePdfSQL.incrementRowVersion()), LAST_COMPLETE_DATE: null },
+      getAuditEmployeeCode()
+    )
+  },
+
   updateHawb: async (conn: PoolConnection, jobId: number, hawb: string | null): Promise<void> => {
     await replaceActiveRecords(
       conn,
@@ -553,6 +569,9 @@ export const MergePdfDataService = {
       CLASSIFICATION_CONFIDENCE: number | null
       ROTATION_DEGREES: number
       DESKEW_DEGREES: number
+      CONTENT_SCALE_PERCENT: number
+      CONTENT_OFFSET_X: number
+      CONTENT_OFFSET_Y: number
       EDITOR_ANNOTATIONS?: PageSummary['EDITOR_ANNOTATIONS']
       DESCRIPTION: string | null
     }

@@ -315,6 +315,12 @@ export const MergePdfSQL = {
       , CAST(SUBSTRING_INDEX(J.MERGE_PDF_JOB_TITLE, '-', -1) AS UNSIGNED) ${direction}
       , J.MERGE_PDF_JOB_TITLE ${direction}
       , J.MERGE_PDF_JOB_ID DESC`
+    // Document/Domestics แสดงเลข ED/D จาก JOB_CODE จึงต้องเรียงจากค่าที่แสดงจริง ไม่ใช่ title ดิบ
+    if (sortBy === 'JOB_TITLE' && (getDocumentWorkflow() === 'EXPORT_DOCUMENT' || getDocumentWorkflow() === 'EXPORT_DOMESTIC'))
+      return `SUBSTRING_INDEX((${jobTitle}), '-', 1) ${direction}
+      , CAST(SUBSTRING_INDEX((${jobTitle}), '-', -1) AS UNSIGNED) ${direction}
+      , (${jobTitle}) ${direction}
+      , J.MERGE_PDF_JOB_ID DESC`
     return `${sortColumns[sortBy]} ${direction}, J.MERGE_PDF_JOB_ID DESC`
   },
   listJobs: (sortBy: keyof typeof sortColumns, sortDesc: boolean): string =>
@@ -455,6 +461,9 @@ export const MergePdfSQL = {
       , P.SOURCE_PAGE_NUMBER
       , P.ROTATION_DEGREES
       , P.DESKEW_DEGREES
+      , P.CONTENT_SCALE_PERCENT
+      , P.CONTENT_OFFSET_X
+      , P.CONTENT_OFFSET_Y
       , P.SORT_ORDER
       , COALESCE(P.MERGE_PDF_CATEGORY_ID, D.MERGE_PDF_CATEGORY_ID) AS CATEGORY_ID
       , P.CLASSIFICATION_SOURCE
@@ -556,6 +565,9 @@ export const MergePdfSQL = {
         P.SOURCE_PAGE_NUMBER
       , P.ROTATION_DEGREES
       , P.DESKEW_DEGREES
+      , P.CONTENT_SCALE_PERCENT
+      , P.CONTENT_OFFSET_X
+      , P.CONTENT_OFFSET_Y
       , D.NORMALIZED_PDF_BYTES
     FROM
         MERGE_PDF_PAGE P

@@ -20,6 +20,8 @@ import type {
   MergePdfCategoryPdfInput,
   MergePdfAddDocumentInput,
   MergePdfAddCombinedDocumentInput,
+  MergePdfBulkExportUploadInput,
+  MergePdfBulkExportUploadResult,
   MergePdfUpdatePageCategoryInput,
   MergePdfRotatePageInput,
   MergePdfRemovePageInput,
@@ -32,8 +34,9 @@ import type {
   MergePdfPagePdfInput,
   MergePdfPublicationPdfInput,
 } from '@src/_workspace/types/merge-pdf/MergePdfInput'
-import { isExportDocument, isGeneralDocument, requiresEntryStatus04, sendsEmailDigest } from './DocumentWorkflow'
+import { isExportDocument, isExportFamily, isGeneralDocument, requiresEntryStatus04, sendsEmailDigest } from './DocumentWorkflow'
 import { createHash, randomUUID } from 'node:crypto'
+import type { PoolConnection } from 'mysql2/promise'
 import { isDeepStrictEqual } from 'node:util'
 import path from 'node:path'
 import { readFile, unlink } from 'node:fs/promises'
@@ -43,7 +46,7 @@ import { MergePdfDataService as repo } from '@src/_workspace/services/merge-pdf/
 import type { JobDetail, JobSummary, PageClassification } from '@src/_workspace/types/merge-pdf/MergePdf'
 
 import { extractPage, mergePages, normalizeFile, stampDocumentName, type NormalizedFile } from './PdfEngine'
-import { checkOutputDirectory, publicationDirectory, publicationSharePath, publishPdf } from './PublicationStorage'
+import { checkOutputDirectory, isSavedAt, publicationDirectory, publicationSharePath, publishPdf } from './PublicationStorage'
 import { FileSequenceInactiveError, formatImportCode, getImportPrefix, prefixForYear, isImportCode } from './ImportFileName'
 import { summarizeDocumentPages } from './DocumentStatus'
 import { removePublishedPdfs } from './PublicationDeletion'
@@ -53,10 +56,11 @@ import { detectHawb } from './HawbDetection'
 import { detectDeclarationNumber } from './DeclarationNumberDetection'
 import { applyEditorChanges, prepareEditorUploads, type PreparedEditorChanges } from './EditorChanges'
 import { jobStampCoordinates } from './StampCoordinates'
+import { pageLayout } from './PageLayout'
 import { EmailDigestService } from '@src/_workspace/services/email-settings/EmailDigestService'
 import { ExportRecordDataService } from './ExportRecordDataService'
 import { exportIndex, exportPdfFileName } from './ExportPublication'
-import { exportDataWorkbook } from './ExportData'
+import { exportDataWorkbook, sortExportDataSets } from './ExportData'
 
 // Export All covers at most this many documents in one file.
 const EXPORT_DATA_LIMIT = 5000
@@ -67,7 +71,9 @@ import { getAuditEmployeeCode } from './AuditActor'
 export class MergePdfError extends Error {
   constructor(
     message: string,
-    readonly statusCode: number
+    readonly statusCode: number,
+    // รายการปัญหาทีละไฟล์ ให้หน้าจอแสดงครบในครั้งเดียว
+    readonly issues: string[] = []
   ) {
     super(message)
   }
@@ -79,6 +85,17 @@ const assertEditable = (job: JobSummary | undefined, expectedVersion: number): J
   if (job.STATUS === 'COMPLETING') throw new MergePdfError('Job is being completed', 409)
   return job
 }
+
+export const BULK_EXPORT_UPLOAD_LIMIT = 20
+
+// รับชื่อไฟล์เช่น "e26-0993.pdf" หรือมีช่องว่าง แต่ต้องเป็นรูปแบบ Index เท่านั้น เพื่อไม่ให้ไฟล์ชื่อแปลกไปลงงานผิด
+export const bulkUploadIndex = (fileName: string): string | undefined => {
+  const index = path.basename(fileName, path.extname(fileName)).trim().toUpperCase()
+  return /^[A-Z]+\d{2}-\d{4,}$/.test(index) ? index : undefined
+}
+
+const bulkUploadError = (issues: string[]) =>
+  new MergePdfError(`Nothing was saved. Fix ${issues.length === 1 ? 'this file' : `these ${issues.length} problems`} and upload again: ${issues.join('; ')}`, 400, issues)
 
 const sha256 = (bytes: Buffer): Buffer => createHash('sha256').update(bytes).digest()
 
@@ -176,6 +193,37 @@ const detail = async (jobId: number): Promise<JobDetail> => {
   }
 }
 
+interface DocumentWrite {
+  categoryId: number
+  entryStatusCode: string | null
+  fileName: string
+  bytes: Buffer
+  normalized: NormalizedFile
+  classifications?: readonly PageClassification[]
+  description: string | null
+  autoConfirmed: boolean
+}
+
+// ตรวจ status 04 นอก transaction เพราะอ่าน PDF ช้า และไม่ควรล็อก job ระหว่างนั้น
+const prepareDocumentWrite = async (
+  categoryId: number,
+  entryStatusCode: string | null,
+  fileName: string,
+  bytes: Buffer,
+  normalized: NormalizedFile,
+  classifications?: readonly PageClassification[],
+  description: string | null = null
+): Promise<DocumentWrite> => {
+  if (isGeneralDocument()) {
+    categoryId = 10
+    entryStatusCode = null
+    classifications = undefined
+  }
+  const entryPages = Array.from({ length: normalized.pageCount }, (_, index) => index + 1).filter((number) => (classifications?.[number - 1].categoryId ?? categoryId) === 1)
+  const autoConfirmed = !isGeneralDocument() && !entryStatusCode && normalized.sourceType === 'PDF' && (await detectEntryStatus04(normalized.pdfBytes, entryPages))
+  return { categoryId, entryStatusCode, fileName, bytes, normalized, classifications, description, autoConfirmed }
+}
+
 const persistDocument = async (
   jobId: number,
   expectedVersion: number,
@@ -187,53 +235,52 @@ const persistDocument = async (
   classifications?: readonly PageClassification[],
   description: string | null = null
 ): Promise<JobDetail> => {
-  if (isGeneralDocument()) {
-    categoryId = 10
-    entryStatusCode = null
-    classifications = undefined
-  }
-  const hasOther = classifications ? classifications.some((page) => page.categoryId === 10) : categoryId === 10
-  const entryPages = Array.from({ length: normalized.pageCount }, (_, index) => index + 1).filter((number) => (classifications?.[number - 1].categoryId ?? categoryId) === 1)
-  const autoConfirmed = !isGeneralDocument() && !entryStatusCode && normalized.sourceType === 'PDF' && (await detectEntryStatus04(normalized.pdfBytes, entryPages))
+  const write = await prepareDocumentWrite(categoryId, entryStatusCode, fileName, bytes, normalized, classifications, description)
   await MySQLExecute.withTransaction(async (conn) => {
     assertEditable(await repo.lockJob(conn, jobId), expectedVersion)
-    const enabled = isGeneralDocument() ? new Set([10]) : await repo.getEnabledCategoryIds(conn)
-    if (!enabled.has(categoryId) || classifications?.some((page) => !enabled.has(page.categoryId))) throw new MergePdfError('A selected document type is no longer enabled', 400)
-    const uploadOrder = await repo.nextUploadOrder(conn, jobId)
-    const firstOrder = await repo.nextPageOrder(conn, jobId)
-    const documentId = await repo.insertDocument(conn, {
-      jobId,
-      categoryId,
-      uploadOrder,
-      fileName,
-      sourceType: normalized.sourceType,
-      sourceMime: normalized.sourceMime,
-      original: bytes,
-      normalized: normalized.pdfBytes,
-      originalHash: sha256(bytes),
-      normalizedHash: sha256(normalized.pdfBytes),
-      pageCount: normalized.pageCount,
-      entryStatusCode: entryStatusCode ?? (autoConfirmed ? '04' : null),
-      entryStatusSource: autoConfirmed ? 'DOCUMENT' : 'USER',
-      description: categoryId === 10 && hasOther ? description : null,
-    })
-    await repo.insertPages(conn, jobId, documentId, normalized.pageCount, firstOrder, classifications, description, categoryId)
-    const pages = await repo.getPages(jobId, conn)
-    const added = pages.filter((page) => page.DOCUMENT_ID === documentId)
-    const ordered = pages.filter((page) => page.DOCUMENT_ID !== documentId)
-    const ranks = new Map([...enabled].map((id, index) => [id, index]))
-    for (const page of isGeneralDocument() ? [] : added) {
-      const insertAfter = ordered.findLastIndex((existing) => (ranks.get(existing.CATEGORY_ID) ?? Infinity) <= (ranks.get(page.CATEGORY_ID) ?? Infinity))
-      ordered.splice(insertAfter + 1, 0, page)
-    }
-    await repo.reorderPages(
-      conn,
-      jobId,
-      (isGeneralDocument() ? pages : ordered).map((page) => page.PAGE_ID)
-    )
-    await repo.bumpJob(conn, jobId)
+    await writeDocument(conn, jobId, write)
   })
   return detail(jobId)
+}
+
+const writeDocument = async (conn: PoolConnection, jobId: number, write: DocumentWrite): Promise<void> => {
+  const { categoryId, entryStatusCode, fileName, bytes, normalized, classifications, description, autoConfirmed } = write
+  const hasOther = classifications ? classifications.some((page) => page.categoryId === 10) : categoryId === 10
+  const enabled = isGeneralDocument() ? new Set([10]) : await repo.getEnabledCategoryIds(conn)
+  if (!enabled.has(categoryId) || classifications?.some((page) => !enabled.has(page.categoryId))) throw new MergePdfError('A selected document type is no longer enabled', 400)
+  const uploadOrder = await repo.nextUploadOrder(conn, jobId)
+  const firstOrder = await repo.nextPageOrder(conn, jobId)
+  const documentId = await repo.insertDocument(conn, {
+    jobId,
+    categoryId,
+    uploadOrder,
+    fileName,
+    sourceType: normalized.sourceType,
+    sourceMime: normalized.sourceMime,
+    original: bytes,
+    normalized: normalized.pdfBytes,
+    originalHash: sha256(bytes),
+    normalizedHash: sha256(normalized.pdfBytes),
+    pageCount: normalized.pageCount,
+    entryStatusCode: entryStatusCode ?? (autoConfirmed ? '04' : null),
+    entryStatusSource: autoConfirmed ? 'DOCUMENT' : 'USER',
+    description: categoryId === 10 && hasOther ? description : null,
+  })
+  await repo.insertPages(conn, jobId, documentId, normalized.pageCount, firstOrder, classifications, description, categoryId)
+  const pages = await repo.getPages(jobId, conn)
+  const added = pages.filter((page) => page.DOCUMENT_ID === documentId)
+  const ordered = pages.filter((page) => page.DOCUMENT_ID !== documentId)
+  const ranks = new Map([...enabled].map((id, index) => [id, index]))
+  for (const page of isGeneralDocument() ? [] : added) {
+    const insertAfter = ordered.findLastIndex((existing) => (ranks.get(existing.CATEGORY_ID) ?? Infinity) <= (ranks.get(page.CATEGORY_ID) ?? Infinity))
+    ordered.splice(insertAfter + 1, 0, page)
+  }
+  await repo.reorderPages(
+    conn,
+    jobId,
+    (isGeneralDocument() ? pages : ordered).map((page) => page.PAGE_ID)
+  )
+  await repo.bumpJob(conn, jobId)
 }
 
 const completeGeneralDocument = async (
@@ -259,6 +306,7 @@ const completeGeneralDocument = async (
         sourcePageNumber: page.SOURCE_PAGE_NUMBER,
         rotationDegrees: page.ROTATION_DEGREES,
         deskewDegrees: page.DESKEW_DEGREES,
+        layout: pageLayout(page),
         annotations: page.EDITOR_ANNOTATIONS ?? [],
       })),
       new Map(blobs.map((blob) => [blob.DOCUMENT_ID, blob.NORMALIZED_PDF_BYTES]))
@@ -319,6 +367,7 @@ export const MergePdfService = {
             sourcePageNumber: page.SOURCE_PAGE_NUMBER,
             rotationDegrees: page.ROTATION_DEGREES,
             deskewDegrees: page.DESKEW_DEGREES,
+            layout: pageLayout(page),
             annotations: page.EDITOR_ANNOTATIONS ?? [],
           })),
           new Map(blobs.map((blob) => [blob.DOCUMENT_ID, blob.NORMALIZED_PDF_BYTES])),
@@ -331,7 +380,7 @@ export const MergePdfService = {
         })
         const publicationVersion = await repo.allocateNextPublicationVersion(conn, jobId)
         const publicationId = await repo.insertPublication(conn, jobId, publicationVersion, fileName, pdf, sha256(pdf), pages.length, path.join(directory, fileName))
-        const savedPath = await publishPdf(directory, fileName, pdf, !!previous)
+        const savedPath = await publishPdf(directory, fileName, pdf, isSavedAt(previous?.NETWORK_PATH, directory, fileName))
         written = { directory, fileName, original }
         await repo.finishPublication(conn, jobId, publicationId, savedPath)
         if (sendsEmailDigest()) await EmailDigestService.enqueuePublishedPublication(conn, jobId, publicationId)
@@ -350,10 +399,14 @@ export const MergePdfService = {
     const { jobId, rowVersion: expectedVersion, changes } = dataItem
     await MySQLExecute.withTransaction(async (conn) => {
       const job = assertEditable(await repo.lockJob(conn, jobId), expectedVersion)
-      if (job.STATUS !== 'DRAFT' || job.LAST_COMPLETED_AT) throw new MergePdfError('Use Save Changes for completed documents', 409)
+      const isDraft = job.STATUS === 'DRAFT' && !job.LAST_COMPLETED_AT
+      // UAT: เฉพาะ Export ที่ให้ถอยเอกสาร Completed กลับเป็น Draft ได้ ฝั่ง Import คงกฎเดิม
+      const reopening = !isDraft && isExportFamily() && job.STATUS === 'COMPLETED'
+      if (!isDraft && !reopening) throw new MergePdfError('Use Save Changes for completed documents', 409)
       await applyEditorChanges(conn, jobId, changes)
       if (isGeneralDocument() && changes.title) await repo.updateJob(conn, jobId, changes.title, job.JOB_REFERENCE)
-      await repo.bumpJob(conn, jobId)
+      if (reopening) await repo.reopenAsDraft(conn, jobId)
+      else await repo.bumpJob(conn, jobId)
     })
     return detail(jobId)
   },
@@ -504,10 +557,12 @@ export const MergePdfService = {
     if (!ids.length) throw new MergePdfError('No documents to export', 400)
     const records = await ExportRecordDataService.byJobs(ids)
     return exportDataWorkbook(
-      ids.flatMap((id) => {
-        const record = records.get(id)
-        return record ? [{ index: record.INDEX_CODE, record }] : []
-      })
+      sortExportDataSets(
+        ids.flatMap((id) => {
+          const record = records.get(id)
+          return record ? [{ index: record.INDEX_CODE, record }] : []
+        })
+      )
     )
   },
   dashboard: (dataItem: MergePdfDashboardInput) => {
@@ -592,7 +647,7 @@ export const MergePdfService = {
             INVOICE_NO: summary,
             INVOICE_ADDITIONS: additions.length ? JSON.stringify(additions) : null,
             INVOICE_REMOVALS: removals.length ? JSON.stringify(removals) : null,
-            IDENTITY_SHA256: sha256(Buffer.from(exportRecordKey({ index: record.INDEX_CODE, hawb: hawb ?? record.SOURCE_HAWB }))),
+            IDENTITY_SHA256: sha256(Buffer.from(exportRecordKey({ index: record.INDEX_CODE }))),
           },
           getAuditEmployeeCode()
         )
@@ -600,7 +655,7 @@ export const MergePdfService = {
       })
     } catch (error) {
       const code = error && typeof error === 'object' && 'code' in error ? error.code : ''
-      if (code === 'ER_DUP_ENTRY') throw new MergePdfError('Another Export document already uses this index and HAWB', 409)
+      if (code === 'ER_DUP_ENTRY') throw new MergePdfError('Another Export document already uses this index', 409)
       if (code === 'ER_LOCK_DEADLOCK' || code === 'ER_LOCK_WAIT_TIMEOUT') throw new MergePdfError('Export Record changed during another update. Reload and try again', 409)
       throw error
     }
@@ -650,6 +705,9 @@ export const MergePdfService = {
     await MySQLExecute.withTransaction(async (conn) => {
       const job = assertEditable(await repo.lockJob(conn, jobId), expectedVersion)
       if (job.STATUS !== 'DRAFT' || job.LAST_COMPLETED_AT) throw new MergePdfError('Only Draft documents can be deleted', 409)
+      // Draft ที่เคย Complete แล้วยังมีไฟล์บน server: ลบแบบ Draft จะทิ้งไฟล์ค้างไว้โดยไม่มีใครรู้ จึงกันไว้ก่อน
+      if (await repo.getLatestPublished(jobId, conn))
+        throw new MergePdfError('This draft still has a published PDF on the server. Complete it again instead of deleting the draft.', 409)
       await repo.softDeleteDraft(conn, jobId)
     })
     return { JOB_ID: jobId }
@@ -681,7 +739,7 @@ export const MergePdfService = {
         await repo.restoreJob(conn, jobId, expectedVersion)
         const publication = await repo.getLatestPublished(jobId, conn)
         if (publication && !isGeneralDocument()) {
-          const directory = await publicationDirectory(publication.NETWORK_PATH, publication.OUTPUT_FILE_NAME)
+          const directory = await publicationDirectory(publication.NETWORK_PATH, publication.OUTPUT_FILE_NAME, 'restore')
           await checkOutputDirectory(directory)
           const target = path.join(directory, publication.OUTPUT_FILE_NAME)
           const exists = await readFile(target)
@@ -713,6 +771,7 @@ export const MergePdfService = {
         sourcePageNumber: page.SOURCE_PAGE_NUMBER,
         rotationDegrees: page.ROTATION_DEGREES,
         deskewDegrees: page.DESKEW_DEGREES,
+        layout: pageLayout(page),
         annotations: page.EDITOR_ANNOTATIONS ?? [],
       })),
       new Map(blobs.map((blob) => [blob.DOCUMENT_ID, blob.NORMALIZED_PDF_BYTES]))
@@ -747,6 +806,78 @@ export const MergePdfService = {
     }
     const classifications = isGeneralDocument() ? undefined : await classifyCombinedPdf(normalized.pdfBytes, normalized.pageCount, await repo.getEnabledCategoryIds(), fileName)
     return persistDocument(jobId, expectedVersion, 10, null, fileName, bytes, normalized, classifications, description)
+  },
+
+  // UAT ข้อ 3 (Oversea): ชื่อไฟล์คือ Index ต้องผ่านทุกไฟล์ก่อนจึงบันทึกพร้อมกันใน transaction เดียว
+  bulkUploadExportDocuments: async (dataItem: MergePdfBulkExportUploadInput): Promise<MergePdfBulkExportUploadResult[]> => {
+    if (!isExportDocument()) throw new MergePdfError('Not found', 404)
+    const { files } = dataItem
+    if (files.length < 1) throw new MergePdfError('Select at least one PDF', 400)
+    if (files.length > BULK_EXPORT_UPLOAD_LIMIT) throw new MergePdfError(`Upload at most ${BULK_EXPORT_UPLOAD_LIMIT} PDFs at a time`, 400)
+    const issues: string[] = []
+    // ไฟล์ที่ชื่อหรือชนิดผิดแจ้งครั้งเดียว ไม่ต้องไปค้น Index ต่อ
+    const named = files.map((file) => {
+      const problem =
+        file.fileName.length < 1 || file.fileName.length > 255
+          ? 'file name is too long'
+          : path.extname(file.fileName).toLowerCase() !== '.pdf'
+            ? 'only PDF files can be uploaded'
+            : !bulkUploadIndex(file.fileName)
+              ? 'file name must be the index, for example E26-0001.pdf'
+              : undefined
+      if (problem) issues.push(`${file.fileName.slice(0, 255)}: ${problem}`)
+      return { ...file, index: problem ? undefined : bulkUploadIndex(file.fileName) }
+    })
+    const counts = new Map<string, number>()
+    for (const { index } of named) if (index) counts.set(index, (counts.get(index) ?? 0) + 1)
+    for (const [index, count] of counts) if (count > 1) issues.push(`${index}: ${count} files use this index. Upload one file per index`)
+    const records = counts.size ? await ExportRecordDataService.byIndexes([...counts.keys()]) : []
+    const targets = new Map<string, { jobId: number; rowVersion: number }>()
+    for (const file of named) {
+      if (!file.index || targets.has(file.index) || (counts.get(file.index) ?? 0) > 1) continue
+      // งานที่ถูกยกเลิกยังมี record ค้างอยู่ จึงนับเฉพาะงานที่ยังใช้งาน
+      const jobIds = [...new Set(records.filter((record) => record.INDEX_CODE === file.index && record.INUSE === 1).map((record) => record.MERGE_PDF_JOB_ID))]
+      if (jobIds.length === 0) {
+        issues.push(`${file.fileName}: index ${file.index} was not found`)
+        continue
+      }
+      if (jobIds.length > 1) {
+        issues.push(`${file.fileName}: index ${file.index} has more than one document. Cancel the duplicate first`)
+        continue
+      }
+      const job = await repo.getJob(jobIds[0])
+      if (!job) issues.push(`${file.fileName}: index ${file.index} was not found`)
+      else if (job.STATUS === 'COMPLETED') issues.push(`${file.fileName}: index ${file.index} is already completed`)
+      else if (job.STATUS !== 'DRAFT') issues.push(`${file.fileName}: index ${file.index} is being completed`)
+      else targets.set(file.index, { jobId: job.JOB_ID, rowVersion: job.ROW_VERSION })
+    }
+    if (issues.length) throw bulkUploadError(issues)
+
+    const enabled = await repo.getEnabledCategoryIds()
+    const writes: { index: string; jobId: number; rowVersion: number; write: DocumentWrite }[] = []
+    // ทีละไฟล์เพื่อไม่ให้ใช้หน่วยความจำพร้อมกันหลายไฟล์ตอนแปลงและอ่านหน้า
+    for (const file of named) {
+      try {
+        const normalized = await normalizeFile(file.fileName, file.bytes)
+        const classifications = await classifyCombinedPdf(normalized.pdfBytes, normalized.pageCount, enabled, file.fileName)
+        writes.push({ index: file.index!, ...targets.get(file.index!)!, write: await prepareDocumentWrite(10, null, file.fileName, file.bytes, normalized, classifications) })
+      } catch (error: unknown) {
+        issues.push(`${file.fileName}: ${error instanceof Error ? error.message : 'invalid PDF'}`)
+      }
+    }
+    if (issues.length) throw bulkUploadError(issues)
+
+    writes.sort((left, right) => left.jobId - right.jobId)
+    await MySQLExecute.withTransaction(async (conn) => {
+      for (const { index, jobId, rowVersion, write } of writes) {
+        const job = await repo.lockJob(conn, jobId)
+        if (job?.STATUS === 'COMPLETED') throw new MergePdfError(`Index ${index} was completed while uploading. Nothing was saved`, 409)
+        if (job && job.ROW_VERSION !== rowVersion) throw new MergePdfError(`Index ${index} changed while uploading. Nothing was saved. Try again`, 409)
+        assertEditable(job, rowVersion)
+        await writeDocument(conn, jobId, write)
+      }
+    })
+    return writes.map(({ index, jobId, write }) => ({ index, jobId, fileName: write.fileName, pageCount: write.normalized.pageCount }))
   },
 
   updatePageCategory: async (dataItem: MergePdfUpdatePageCategoryInput): Promise<JobDetail> => {
@@ -854,7 +985,8 @@ export const MergePdfService = {
           pdf: pending.OUTPUT_PDF_BYTES,
           fileName: pending.OUTPUT_FILE_NAME,
           directory: await publicationDirectory(pending.NETWORK_PATH, pending.OUTPUT_FILE_NAME),
-          overwrite: !!current.LAST_COMPLETED_AT,
+          // เขียนทับได้เฉพาะเมื่อไฟล์ที่ publish ล่าสุดอยู่ที่เดียวกัน (Draft ที่ถอยจาก Completed ไม่มี LAST_COMPLETED_AT แล้ว)
+          overwrite: isSavedAt((await repo.getLatestPublished(jobId))?.NETWORK_PATH, path.dirname(pending.NETWORK_PATH ?? ''), pending.OUTPUT_FILE_NAME),
         }
       : await MySQLExecute.withTransaction(async (conn) => {
           const job = assertEditable(await repo.lockJob(conn, jobId), expectedVersion)
@@ -879,6 +1011,7 @@ export const MergePdfService = {
               sourcePageNumber: page.SOURCE_PAGE_NUMBER,
               rotationDegrees: page.ROTATION_DEGREES,
               deskewDegrees: page.DESKEW_DEGREES,
+              layout: pageLayout(page),
               annotations: page.EDITOR_ANNOTATIONS ?? [],
             })),
             new Map(blobs.map((blob) => [blob.DOCUMENT_ID, blob.NORMALIZED_PDF_BYTES]))
@@ -906,7 +1039,7 @@ export const MergePdfService = {
           }
           if (fields && !isExportDocument()) await repo.updateJob(conn, jobId, code, fields.reference)
           const publicationId = await repo.insertPublication(conn, jobId, version, fileName, stampedPdf, sha256(stampedPdf), pages.length, path.join(outputDirectory, fileName))
-          return { publicationId, pdf: stampedPdf, fileName, directory: outputDirectory, overwrite: !!previous }
+          return { publicationId, pdf: stampedPdf, fileName, directory: outputDirectory, overwrite: isSavedAt(previous?.NETWORK_PATH, outputDirectory, fileName) }
         })
 
     let publishedPath: string | null = null
@@ -934,9 +1067,12 @@ export const MergePdfService = {
     return repo.getOriginalDocument(jobId, documentId)
   },
   pagePdf: async (dataItem: MergePdfPagePdfInput): Promise<Buffer | undefined> => {
-    const { jobId, pageId, rotation, deskew } = dataItem
+    const { jobId, pageId, rotation, deskew, layout } = dataItem
     const source = await repo.getPagePdfSource(jobId, pageId)
-    return source ? extractPage(source.NORMALIZED_PDF_BYTES, source.SOURCE_PAGE_NUMBER, rotation ?? source.ROTATION_DEGREES, deskew ?? source.DESKEW_DEGREES) : undefined
+    // ค่าที่ยังไม่บันทึกจาก editor ใช้แทนค่าใน DB เพื่อให้ preview ตรงกับที่ผู้ใช้กำลังปรับ
+    return source
+      ? extractPage(source.NORMALIZED_PDF_BYTES, source.SOURCE_PAGE_NUMBER, rotation ?? source.ROTATION_DEGREES, deskew ?? source.DESKEW_DEGREES, layout ?? pageLayout(source))
+      : undefined
   },
   publicationPdf: (dataItem: MergePdfPublicationPdfInput): Promise<{ bytes: Buffer; fileName: string } | undefined> => {
     const { jobId, publicationId } = dataItem

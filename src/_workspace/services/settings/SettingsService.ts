@@ -1,14 +1,20 @@
-import type { SettingsSaveDocumentOrderInput } from '@src/_workspace/types/settings/SettingsInput'
+import type { SettingsSaveDocumentOrderInput, SettingsSaveOtherDescriptionsInput } from '@src/_workspace/types/settings/SettingsInput'
 import { MySQLExecute } from '@src/businessData/dbExecute'
 import { getAuditEmployeeCode } from '@src/_workspace/services/merge-pdf/AuditActor'
-import { requiredCategoryCodes } from '@src/_workspace/services/merge-pdf/DocumentWorkflow'
+import { isExportFamily, requiredCategoryCodes } from '@src/_workspace/services/merge-pdf/DocumentWorkflow'
 import { replaceActiveRecords } from '@src/_workspace/services/merge-pdf/RecordRevisionService'
 import { revisionSql } from '@src/_workspace/sql/merge-pdf/RecordRevisionSQL'
 import { SettingsSQL } from '@src/_workspace/sql/settings/SettingsSQL'
-import type { DocumentOrderItem, DocumentOrderRow } from '@src/_workspace/types/settings/Settings'
+import type { DocumentOrderItem, DocumentOrderRow, OtherDescriptionRow } from '@src/_workspace/types/settings/Settings'
 import { z } from 'zod'
 
 export class SettingsConflictError extends Error {}
+export class SettingsNotFoundError extends Error {}
+
+// UAT: ตัวเลือก Other มีเฉพาะฝั่ง Export
+const requireExport = () => {
+  if (!isExportFamily()) throw new SettingsNotFoundError('Other descriptions are available only in Export Control')
+}
 
 export const SettingsService = {
   // Export Document / Domestics read the Oversea types with their own fixed required rule.
@@ -73,6 +79,35 @@ export const SettingsService = {
         await conn.query(SettingsSQL.insertCategory(), [id, `CUSTOM_${id}`, item.name, item.position, actor, actor])
       }
       const [saved] = await conn.query<DocumentOrderRow[]>(SettingsSQL.documentOrder())
+      return saved
+    })
+  },
+  otherDescriptions: async (): Promise<OtherDescriptionRow[]> => {
+    requireExport()
+    return MySQLExecute.queryParams<OtherDescriptionRow[]>(SettingsSQL.otherDescriptions())
+  },
+  saveOtherDescriptions: async (dataItem: SettingsSaveOtherDescriptionsInput): Promise<OtherDescriptionRow[]> => {
+    requireExport()
+    const names = dataItem.names.map((name) => name.trim().replace(/\s+/g, ' '))
+    const lowered = names.map((name) => name.toLowerCase())
+    if (new Set(lowered).size !== lowered.length) throw new z.ZodError([{ code: 'custom', path: ['names'], message: 'Descriptions must have different names' }])
+    const actor = getAuditEmployeeCode()
+    return MySQLExecute.withTransaction(async (conn) => {
+      const [current] = await conn.query<OtherDescriptionRow[]>(SettingsSQL.otherDescriptions(true))
+      const currentIds = current.map((row) => row.DESCRIPTION_ID).sort((a, b) => a - b)
+      const expected = [...dataItem.currentIds].sort((a, b) => a - b)
+      if (currentIds.length !== expected.length || currentIds.some((id, i) => id !== expected[i]))
+        throw new SettingsConflictError('Other descriptions have changed. Reload the settings and try again.')
+      // ไม่มีอะไรเปลี่ยนก็ไม่สร้างประวัติใหม่
+      if (current.length === names.length && current.every((row, i) => row.DESCRIPTION_NAME === names[i])) return current
+      // เก็บรายการเดิมเป็นประวัติ (INUSE = 0) แล้วบันทึกรายการใหม่ตามลำดับที่ user จัด
+      await conn.query(SettingsSQL.retireOtherDescriptions(), [actor])
+      if (names.length)
+        await conn.query(
+          SettingsSQL.insertOtherDescriptions(names.length),
+          names.flatMap((name, i) => [name, i + 1, actor, actor])
+        )
+      const [saved] = await conn.query<OtherDescriptionRow[]>(SettingsSQL.otherDescriptions())
       return saved
     })
   },

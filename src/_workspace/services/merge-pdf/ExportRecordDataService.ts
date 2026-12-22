@@ -27,19 +27,32 @@ export const ExportRecordDataService = {
     let bytes = 0
     const flush = async () => {
       if (!batch.length) return
-      await conn.query(ExportRecordSQL.insertJobs(batch.length), batch.flatMap(({ code, record }) => [
-        code, record.index, DEFAULT_STAMP_FONT_SIZE, source.actor, source.actor,
-      ]))
+      await conn.query(
+        ExportRecordSQL.insertJobs(batch.length),
+        batch.flatMap(({ code, record }) => [code, record.index, DEFAULT_STAMP_FONT_SIZE, source.actor, source.actor])
+      )
       const [jobs] = await conn.query<(RowDataPacket & { JOB_ID: number; JOB_CODE: string })[]>(
-        ExportRecordSQL.insertedJobs(batch.length), batch.map(({ code }) => code)
+        ExportRecordSQL.insertedJobs(batch.length),
+        batch.map(({ code }) => code)
       )
       const ids = new Map(jobs.map((job) => [job.JOB_CODE, job.JOB_ID]))
       const values = batch.flatMap(({ code, record, hash, json }) => {
         const jobId = ids.get(code)
         if (jobId === undefined) throw new Error('Unable to resolve a newly reserved Export draft')
         return [
-          jobId, record.index, record.hawb, record.invoice, hash, source.fileName, source.sourceHash, record.data.sheetName, json,
-          record.invoiceDate, record.remark, source.actor, source.actor,
+          jobId,
+          record.index,
+          record.hawb,
+          record.invoice,
+          hash,
+          source.fileName,
+          source.sourceHash,
+          record.data.sheetName,
+          json,
+          record.invoiceDate,
+          record.remark,
+          source.actor,
+          source.actor,
         ]
       })
       await conn.query(ExportRecordSQL.insert(batch.length), values)
@@ -57,7 +70,8 @@ export const ExportRecordDataService = {
   },
   byJob: async (jobId: number, conn?: PoolConnection): Promise<ExportRecordSnapshot | undefined> => {
     const sql = ExportRecordSQL.byJob(!!conn)
-    const [row] = conn ? (await conn.query<(RowDataPacket & ExportRecordSnapshot)[]>(sql, [jobId]))[0]
+    const [row] = conn
+      ? (await conn.query<(RowDataPacket & ExportRecordSnapshot)[]>(sql, [jobId]))[0]
       : await MySQLExecute.queryParams<(RowDataPacket & ExportRecordSnapshot)[]>(sql, [jobId])
     if (!row) return undefined
     const source = typeof row.SOURCE_DATA === 'string' ? JSON.parse(row.SOURCE_DATA) : row.SOURCE_DATA
@@ -65,8 +79,11 @@ export const ExportRecordDataService = {
     const additions = invoiceOverrideList(row.INVOICE_ADDITIONS)
     const removals = invoiceOverrideList(row.INVOICE_REMOVALS)
     return {
-      ...row, SOURCE_DATA: source, SOURCE_INVOICES: invoices,
-      INVOICE_ADDITIONS: additions, INVOICE_REMOVALS: removals,
+      ...row,
+      SOURCE_DATA: source,
+      SOURCE_INVOICES: invoices,
+      INVOICE_ADDITIONS: additions,
+      INVOICE_REMOVALS: removals,
       INVOICES: effectiveExportInvoices(invoices, additions, removals),
     }
   },
@@ -92,14 +109,28 @@ export const ExportRecordDataService = {
     }
     return records
   },
-  matching: async (identities: readonly { hawb: string }[], conn?: PoolConnection): Promise<ExistingExportRecord[]> => {
-    const hawbs = [...new Set(identities.map(({ hawb }) => hawb.trim().toUpperCase()))].sort()
+  // หาจาก Index (HAWB อาจถูกเปลี่ยนใน Excel) และจาก HAWB สำหรับ Index รายเดือนแบบเก่าที่ต้องคำนวณเลขใหม่ฝั่ง JS
+  // งานที่ถูกยกเลิกยังคืนมาด้วย (INUSE ของ job) ให้ผู้เรียกตัดสินใจเอง
+  byIndexes: async (indexes: readonly string[]): Promise<ExistingExportRecord[]> => {
+    const unique = [...new Set(indexes)].sort()
+    const rows: ExistingExportRecord[] = []
+    for (let offset = 0; offset < unique.length; offset += 200) {
+      const batch = unique.slice(offset, offset + 200)
+      rows.push(...(await MySQLExecute.queryParams<(RowDataPacket & ExistingExportRecord)[]>(ExportRecordSQL.matching(batch.length), batch)))
+    }
+    return rows
+  },
+  matching: async (identities: readonly { index: string; hawb: string }[], conn?: PoolConnection): Promise<ExistingExportRecord[]> => {
+    const keys = [...new Map(identities.map(({ index, hawb }) => [`${index}\u0000${hawb.trim().toUpperCase()}`, { index, hawb: hawb.trim().toUpperCase() }])).values()]
     const matches = new Map<number, ExistingExportRecord>()
-    for (let offset = 0; offset < hawbs.length; offset += 200) {
-      const batch = hawbs.slice(offset, offset + 200)
-      const sql = ExportRecordSQL.matching(batch.length, !!conn)
-      const params = batch
-      const rows = conn ? (await conn.query<(RowDataPacket & ExistingExportRecord)[]>(sql, params))[0]
+    for (let offset = 0; offset < keys.length; offset += 200) {
+      const batch = keys.slice(offset, offset + 200)
+      const indexes = [...new Set(batch.map(({ index }) => index))].sort()
+      const hawbs = [...new Set(batch.map(({ hawb }) => hawb))].sort()
+      const sql = ExportRecordSQL.matching(indexes.length, !!conn, hawbs.length)
+      const params = [...indexes, ...hawbs]
+      const rows = conn
+        ? (await conn.query<(RowDataPacket & ExistingExportRecord)[]>(sql, params))[0]
         : await MySQLExecute.queryParams<(RowDataPacket & ExistingExportRecord)[]>(sql, params)
       for (const row of rows) matches.set(row.MERGE_PDF_EXPORT_RECORD_ID, row)
     }

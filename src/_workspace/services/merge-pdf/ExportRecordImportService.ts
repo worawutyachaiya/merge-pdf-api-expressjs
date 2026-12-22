@@ -22,7 +22,7 @@ export class ExportRecordImportError extends Error {
   }
 }
 
-export const exportIdentityHash = (record: Pick<ExportRecordReservation, 'index' | 'hawb'>): Buffer => createHash('sha256').update(exportRecordKey(record)).digest()
+export const exportIdentityHash = (record: Pick<ExportRecordReservation, 'index'>): Buffer => createHash('sha256').update(exportRecordKey(record)).digest()
 
 const parse = (fileName: string, bytes: Buffer) => {
   if (!isExportDocument()) throw new ExportRecordImportError('Export Record import is available only in Export Control', 404)
@@ -49,7 +49,7 @@ const matchReservations = (reservations: ExportRecordReservation[], saved: Exist
     const year = invoiceDate?.slice(0, 4) ?? (legacyYear ? `20${legacyYear}` : null)
     const index =
       annual && Number(annual[1]) === number ? row.INDEX_CODE : Number.isSafeInteger(number) && number > 0 && year ? formatExportIndex(year, String(number)) : row.INDEX_CODE
-    const key = exportRecordKey({ index, hawb: row.HAWB })
+    const key = exportRecordKey({ index })
     byKey.set(key, [...(byKey.get(key) ?? []), row])
   }
   return reservations.map((record) => ({ record, matches: byKey.get(exportRecordKey(record)) ?? [] }))
@@ -57,7 +57,7 @@ const matchReservations = (reservations: ExportRecordReservation[], saved: Exist
 
 const ambiguousIssue = (record: ExportRecordReservation) => ({
   rowNumber: record.data.rows[0].rowNumber,
-  message: `Multiple existing reservations match ${record.index} / ${record.hawb}. Consolidate the old per-invoice drafts before importing.`,
+  message: `Multiple existing reservations use index ${record.index}. Cancel the duplicate draft before importing.`,
 })
 
 export const ExportRecordImportService = {
@@ -134,10 +134,13 @@ export const ExportRecordImportService = {
               ExportRecordSQL.whereRecord(),
               [existing.MERGE_PDF_EXPORT_RECORD_ID],
               {
+                // UAT: HAWB จาก Excel คือค่าล่าสุด จึงแทนค่าที่เคยแก้ในระบบ (ล้าง override)
+                HAWB: record.hawb,
+                HAWB_OVERRIDE: null,
                 INVOICE_NO: invoiceSummary,
                 INVOICE_DATE: record.invoiceDate,
                 REMARK: record.remark,
-                IDENTITY_SHA256: exportIdentityHash({ index: existing.INDEX_CODE, hawb: existing.HAWB_OVERRIDE ?? existing.HAWB }),
+                IDENTITY_SHA256: exportIdentityHash({ index: existing.INDEX_CODE }),
                 SOURCE_FILE_NAME: fileName,
                 SOURCE_SHA256: sourceHash,
                 SOURCE_SHEET_NAME: record.data.sheetName,
@@ -157,7 +160,7 @@ export const ExportRecordImportService = {
       })
     } catch (error) {
       const code = error && typeof error === 'object' && 'code' in error ? error.code : ''
-      if (code === 'ER_DUP_ENTRY') throw new ExportRecordImportError('Duplicate index + HAWB. Review existing reservations and manual edits; no partial changes were saved.', 409)
+      if (code === 'ER_DUP_ENTRY') throw new ExportRecordImportError('Duplicate index. Review existing reservations; no partial changes were saved.', 409)
       if (code === 'ER_LOCK_DEADLOCK' || code === 'ER_LOCK_WAIT_TIMEOUT')
         throw new ExportRecordImportError('Export Record changed during another import. Retry the workbook; no partial changes were saved.', 409)
       throw error

@@ -298,3 +298,35 @@ test('database-only completion succeeds with NULL path; a Combination share fail
     assert.equal(calls.some(call => call.sql.includes('MERGE_PDF_PUBLICATION_ID <> ?')), workflow === 'GENERAL')
   }
 })
+
+test('UAT: editor saves page scale and centre offsets and the merged PDF uses them', async (t) => {
+  const f = await fixture(t)
+  const updates: object[] = []
+  const original = repo.updatePageDetails
+  t.mock.method(repo, 'updatePageDetails', async (conn: PoolConnection, id: number, pageId: number, changes: Parameters<typeof original>[3]) => {
+    updates.push({ pageId, ...changes })
+    const index = f.pages.findIndex((page) => page.PAGE_ID === pageId)
+    f.pages[index] = { ...f.pages[index], ...changes }
+  })
+  // หน้าแรกของงานคือ source page 2 (หมุน 90) จึงปรับหน้า source page 1 ที่ไม่หมุนเพื่ออ่านตำแหน่งได้ตรง
+  const pages = f.pages.map((page) => (page.PAGE_ID === 1 ? { ...page, CONTENT_SCALE_PERCENT: 50, CONTENT_OFFSET_X: 0.1, CONTENT_OFFSET_Y: 0 } : page))
+  const changes = general(() => editorChangesSchema.parse({ pages, documents: f.documents }))
+  await general(() => MergePdfService.completeEditor({ jobId: 1, rowVersion: 1, changes: { ...changes, uploads: [] } }))
+  assert.equal(updates.length, 1)
+  assert.deepEqual(
+    (({ CONTENT_SCALE_PERCENT, CONTENT_OFFSET_X, CONTENT_OFFSET_Y }) => ({ CONTENT_SCALE_PERCENT, CONTENT_OFFSET_X, CONTENT_OFFSET_Y }))(updates[0] as PageSummary),
+    { CONTENT_SCALE_PERCENT: 50, CONTENT_OFFSET_X: 0.1, CONTENT_OFFSET_Y: 0 }
+  )
+  const loading = await loadPdfJs(f.output()!.bytes)
+  try {
+    const page = await (await loading.promise).getPage(2)
+    const item = (await page.getTextContent()).items.find((entry) => 'str' in entry && entry.str === 'FIRST SOURCE PAGE')
+    assert.ok(item && 'transform' in item)
+    const [, , , , x, y] = item.transform as number[]
+    // หน้า 300x400: x = 20·0.5 + 75 + 30, y = 200·0.5 + 100
+    assert.ok(Math.abs(x - 115) < 0.01, `x=${x}`)
+    assert.ok(Math.abs(y - 200) < 0.01, `y=${y}`)
+  } finally {
+    await loading.destroy()
+  }
+})

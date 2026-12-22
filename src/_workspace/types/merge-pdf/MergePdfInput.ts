@@ -1,3 +1,4 @@
+import type { PageLayout } from '@src/_workspace/services/merge-pdf/PageLayout'
 import type { BatchPageAction } from './MergePdf'
 import type { EditorChanges, PreparedEditorChanges } from '@src/_workspace/services/merge-pdf/EditorChanges'
 
@@ -163,6 +164,17 @@ export interface MergePdfAddCombinedDocumentInput {
   description?: string | null
 }
 
+export interface MergePdfBulkExportUploadInput {
+  files: { fileName: string; bytes: Buffer }[]
+}
+
+export interface MergePdfBulkExportUploadResult {
+  index: string
+  jobId: number
+  fileName: string
+  pageCount: number
+}
+
 export interface MergePdfUpdatePageCategoryInput {
   jobId: number
   pageId: number
@@ -222,6 +234,7 @@ export interface MergePdfPagePdfInput {
   pageId: number
   rotation?: number
   deskew?: number
+  layout?: PageLayout
 }
 
 export interface MergePdfPublicationPdfInput {
@@ -252,6 +265,7 @@ export interface MergePdfPreparedPagePreviewInput {
   page: number
   rotation: 0 | 90 | 180 | 270
   deskew: number
+  layout?: PageLayout
 }
 
 export interface MergePdfThumbnailInput {
