@@ -60,6 +60,8 @@ const readOnlyMethods = new Set([
   'Preview document category',
   'List system index fonts',
   'Preview Export Record',
+  // ไฟล์ template เปล่า ไม่เขียนข้อมูล จึงไม่ต้องมีรหัสพนักงาน
+  'Download Export Record template',
 ])
 
 const dateTimeFilter = z
