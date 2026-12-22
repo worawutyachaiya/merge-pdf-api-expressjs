@@ -113,13 +113,31 @@ export const exportDataRows = ({ index, record }: ExportDataSet): Value[][] => {
   for (const invoice of record.INVOICES) {
     if (written.has(invoiceKey(invoice.number))) continue
     rows.push(
-      EXPORT_DATA_COLUMNS.map((column, position) =>
-        fixed(column.header, invoice.number) ?? (column.header === 'Inv Date' ? (invoice.date ?? carried[position]) : column.fill === 'repeat' ? carried[position] : null)
+      EXPORT_DATA_COLUMNS.map(
+        (column, position) =>
+          fixed(column.header, invoice.number) ?? (column.header === 'Inv Date' ? (invoice.date ?? carried[position]) : column.fill === 'repeat' ? carried[position] : null)
       )
     )
   }
   return rows
 }
+
+// เทียบเป็นตัวเลขเพื่อให้ E26-1000 ตามหลัง E26-0999 และปีเก่าขึ้นก่อนปีใหม่ (UAT ขอ A→Z)
+const indexParts = (index: string) => {
+  const match = /^([A-Z]+)(\d+)-(\d+)$/i.exec(index.trim())
+  return match ? { prefix: match[1].toUpperCase(), year: Number(match[2]), number: Number(match[3]) } : null
+}
+
+export const compareExportIndex = (left: string, right: string): number => {
+  const a = indexParts(left)
+  const b = indexParts(right)
+  if (a && b) return a.prefix.localeCompare(b.prefix) || a.year - b.year || a.number - b.number || left.localeCompare(right)
+  // รูปแบบไม่ตรงให้ไปท้ายสุด ไม่ให้แทรกกลางลำดับเลข
+  if (a || b) return a ? -1 : 1
+  return left.localeCompare(right)
+}
+
+export const sortExportDataSets = <T extends Pick<ExportDataSet, 'index'>>(sets: readonly T[]): T[] => [...sets].sort((left, right) => compareExportIndex(left.index, right.index))
 
 // Company export style (master data system): grey header, thin borders, autofilter, widths fitted to content.
 export const exportDataWorkbook = async (sets: readonly ExportDataSet[]): Promise<Buffer> => {

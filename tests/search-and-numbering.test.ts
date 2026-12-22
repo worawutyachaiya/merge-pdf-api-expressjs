@@ -74,7 +74,12 @@ test('Export Record keeps its invoice date and the Remark (MER No.) values of ea
       { index: 'E26-0002', invoiceDate: '2026-12-02', remark: null },
     ]
   )
-  const noRemarkColumn = readExportRecordWorkbook(workbook([['No.', 'HAWB', 'Invoice no.', 'Inv Date'], [1, 'H', 'I', '2026-12-01']]))
+  const noRemarkColumn = readExportRecordWorkbook(
+    workbook([
+      ['No.', 'HAWB', 'Invoice no.', 'Inv Date'],
+      [1, 'H', 'I', '2026-12-01'],
+    ])
+  )
   assert.equal(exportRecordRemark(noRemarkColumn), null)
 })
 
@@ -101,10 +106,35 @@ test('search filters by invoice date and MER No. and binds every placeholder', a
 })
 
 test('Export INDEX sorts by year, then numerically; other workflows keep the plain column sort', () => {
-  const exportOrder = withDocumentWorkflow('EXPORT', () => MergePdfSQL.listJobsOrderBy('JOB_TITLE', true)).replace(/\s+/g, ' ').replace(/ ,/g, ',')
+  const exportOrder = withDocumentWorkflow('EXPORT', () => MergePdfSQL.listJobsOrderBy('JOB_TITLE', true))
+    .replace(/\s+/g, ' ')
+    .replace(/ ,/g, ',')
   assert.match(exportOrder, /^SUBSTRING_INDEX\(J\.MERGE_PDF_JOB_TITLE, '-', 1\) DESC, CAST\(SUBSTRING_INDEX\(J\.MERGE_PDF_JOB_TITLE, '-', -1\) AS UNSIGNED\) DESC/)
-  assert.equal(withDocumentWorkflow('COMBINATION', () => MergePdfSQL.listJobsOrderBy('JOB_TITLE', true)), 'JOB_TITLE DESC, J.MERGE_PDF_JOB_ID DESC')
-  assert.equal(withDocumentWorkflow('EXPORT', () => MergePdfSQL.listJobsOrderBy('UPDATE_DATE', false)), 'J.UPDATE_DATE ASC, J.MERGE_PDF_JOB_ID DESC')
+  assert.equal(
+    withDocumentWorkflow('COMBINATION', () => MergePdfSQL.listJobsOrderBy('JOB_TITLE', true)),
+    'JOB_TITLE DESC, J.MERGE_PDF_JOB_ID DESC'
+  )
+  assert.equal(
+    withDocumentWorkflow('EXPORT', () => MergePdfSQL.listJobsOrderBy('UPDATE_DATE', false)),
+    'J.UPDATE_DATE ASC, J.MERGE_PDF_JOB_ID DESC'
+  )
+})
+
+test('Document and Domestics sort their displayed ED/D code by year, then numerically', () => {
+  for (const workflow of ['EXPORT_DOCUMENT', 'EXPORT_DOMESTIC'] as const) {
+    const order = withDocumentWorkflow(workflow, () => MergePdfSQL.listJobsOrderBy('JOB_TITLE', true)).replace(/\s+/g, ' ')
+    assert.match(order, /^SUBSTRING_INDEX\(\(CASE .*MERGE_PDF_JOB_CODE.* END\), '-', 1\) DESC/)
+    assert.match(order, /CAST\(SUBSTRING_INDEX\(\(CASE .* END\), '-', -1\) AS UNSIGNED\) DESC/)
+    assert.match(order, /J\.MERGE_PDF_JOB_ID DESC$/)
+    const ascending = withDocumentWorkflow(workflow, () => MergePdfSQL.listJobsOrderBy('JOB_TITLE', false))
+    assert.match(ascending, /^SUBSTRING_INDEX\([\s\S]*\) ASC/)
+    assert.match(ascending, /UNSIGNED\) ASC/)
+    // คอลัมน์อื่นยังเรียงแบบเดิม
+    assert.equal(
+      withDocumentWorkflow(workflow, () => MergePdfSQL.listJobsOrderBy('UPDATE_DATE', true)),
+      'J.UPDATE_DATE DESC, J.MERGE_PDF_JOB_ID DESC'
+    )
+  }
 })
 
 test('Export Record revisions carry the search fields forward', () => {

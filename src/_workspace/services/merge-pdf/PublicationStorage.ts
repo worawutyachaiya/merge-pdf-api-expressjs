@@ -3,7 +3,7 @@ import { lstat, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
-import { annualCodeLetter, isExportDocument, isExportFamily, isGeneralDocument } from './DocumentWorkflow'
+import { annualCodeLetter, getDocumentWorkflow, isExportDocument, isExportFamily, isGeneralDocument, type DocumentWorkflow } from './DocumentWorkflow'
 
 const pmSettings = () => {
   const output = process.env.MERGE_PDF_PM_OUTPUT_DIR?.trim()
@@ -27,31 +27,84 @@ const matches = (saved: string, root: string | undefined, name: string): boolean
   return saved.toLowerCase() === path.win32.join(root, name).toLowerCase()
 }
 
-// Resolve saved files only against the old flat directory or this workflow's exact year.
-// Existing test publications never grant permission to overwrite a production file.
-const location = (saved: string | null | undefined, name: string) => {
-  if (isGeneralDocument() || !validName(name)) throw new Error('Invalid publication filename or workflow')
-  const pm = pmSettings()
-  const old = process.env.MERGE_PDF_OUTPUT_DIR?.trim()
-  const linux = process.env.MERGE_PDF_LINUX_MOUNT_DIR?.trim()
-  const windows = process.env.MERGE_PDF_WINDOWS_SHARE_DIR?.trim()
-  const legacy = saved && [old, linux, windows].some((root) => matches(saved, root, name))
-  if (!pm || legacy) {
-    const directory = process.platform === 'linux' && old === windows && linux ? linux : old
-    if (!directory || !path.isAbsolute(directory) || (saved && !legacy)) throw new Error('Missing or unrecognized legacy PDF output directory')
-    return { directory, unc: windows ? path.win32.join(windows, name) : saved?.startsWith('\\\\') ? saved : null, pm: null }
-  }
+// UAT 2026-12 ข้อ 4: แยก folder ตามเมนู Export ใต้ folder Export เดิม ไฟล์ที่ publish ไปแล้วอยู่ที่เดิม (ไม่ย้าย)
+const EXPORT_WORKFLOW_FOLDERS: Partial<Record<DocumentWorkflow, string>> = {
+  EXPORT: 'EXPORT(OVERSEA)',
+  EXPORT_DOCUMENT: 'EXPORT(DOCUMENT)',
+  EXPORT_DOMESTIC: 'DOMESTICS',
+}
+export const exportWorkflowFolder = (): string | undefined => EXPORT_WORKFLOW_FOLDERS[getDocumentWorkflow()]
+
+type PmSettings = NonNullable<ReturnType<typeof pmSettings>>
+
+const pmLocation = (pm: PmSettings, name: string, layout: 'current' | 'flat') => {
   const prefix = isExportDocument() ? 'E' : annualCodeLetter()
   const code = /^(I|ED|E|D)(\d{2})-\d+(?:_.*)?\.pdf$/i.exec(name)
   if (!code || code[1].toUpperCase() !== prefix) throw new Error('Invalid PDF document year or workflow')
   const yearFolder = `20${code[2]}${process.env.NODE_ENV === 'uat' ? '-test' : ''}`
-  const linuxDirectory = (pm.mount.startsWith('/') ? path.posix : path.win32).join(pm.mount, ...pm.parts, yearFolder)
-  const uncDirectory = path.win32.join(pm.share, ...pm.parts, yearFolder)
+  const workflowFolder = layout === 'current' ? exportWorkflowFolder() : undefined
+  const parts = [...pm.parts, ...(workflowFolder ? [workflowFolder] : [])]
+  const linuxDirectory = (pm.mount.startsWith('/') ? path.posix : path.win32).join(pm.mount, ...parts, yearFolder)
+  const uncDirectory = path.win32.join(pm.share, ...parts, yearFolder)
   const directory = pm.output === pm.mount ? linuxDirectory : uncDirectory
-  if (saved && !matches(saved, linuxDirectory, name) && !matches(saved, uncDirectory, name))
-    throw new Error('The saved PDF path is outside its configured environment, workflow and year')
-  return { directory, unc: path.win32.join(uncDirectory, name), pm }
+  return { directory, linuxDirectory, uncDirectory, unc: path.win32.join(uncDirectory, name), pm, extraParts: workflowFolder ? [workflowFolder] : [] }
 }
+
+const legacySettings = () => {
+  const old = process.env.MERGE_PDF_OUTPUT_DIR?.trim()
+  const linux = process.env.MERGE_PDF_LINUX_MOUNT_DIR?.trim()
+  const windows = process.env.MERGE_PDF_WINDOWS_SHARE_DIR?.trim()
+  return { old, linux, windows, roots: [old, linux, windows] }
+}
+
+const legacyLocation = (saved: string | null | undefined, name: string, legacy: boolean) => {
+  const { old, linux, windows } = legacySettings()
+  const directory = process.platform === 'linux' && old === windows && linux ? linux : old
+  if (!directory || !path.isAbsolute(directory) || (saved && !legacy)) throw new Error('Missing or unrecognized legacy PDF output directory')
+  return { directory, unc: windows ? path.win32.join(windows, name) : saved?.startsWith('\\\\') ? saved : null, pm: null, extraParts: [] as string[] }
+}
+
+const inPmLayout = (pm: PmSettings, saved: string, name: string, layout: 'current' | 'flat') => {
+  const target = pmLocation(pm, name, layout)
+  return matches(saved, target.linuxDirectory, name) || matches(saved, target.uncDirectory, name) ? target : undefined
+}
+
+// Resolve saved files only against the old flat directory or this workflow's exact year.
+// Existing test publications never grant permission to overwrite a production file.
+// purpose 'saved': ที่อยู่ของไฟล์ที่บันทึกไว้ (ลบ/กู้คืน/แสดง path) ส่วน 'next': ที่จะ publish ครั้งถัดไป
+// แยกกันเพราะชื่อไฟล์และ folder ของ Export เปลี่ยนตาม UAT ไฟล์เก่าต้องหาเจอที่เดิม แต่ไฟล์ใหม่ต้องไปที่ใหม่
+const location = (saved: string | null | undefined, name: string, purpose: 'saved' | 'next' = 'saved') => {
+  if (isGeneralDocument() || !validName(name)) throw new Error('Invalid publication filename or workflow')
+  const pm = pmSettings()
+  const { roots } = legacySettings()
+  if (purpose === 'next' && saved) {
+    const savedName = path.win32.basename(saved.replace(/\//g, '\\'))
+    const legacySaved = validName(savedName) && roots.some((root) => matches(saved, root, savedName))
+    // ไฟล์เดิมชื่อเดียวกันที่อยู่ใน folder legacy ให้เขียนทับที่เดิมเหมือนพฤติกรรมเดิม
+    if (legacySaved && savedName.toLowerCase() === name.toLowerCase()) return legacyLocation(saved, name, true)
+    // ไม่มี PM: ใช้ folder legacy เหมือนเดิม และใช้ข้อความ error เดิมเมื่อ path ไม่รู้จัก
+    if (!pm) return legacyLocation(saved, name, legacySaved)
+    let recognized = legacySaved
+    if (!recognized && validName(savedName)) {
+      try {
+        recognized = !!(inPmLayout(pm, saved, savedName, 'current') ?? (exportWorkflowFolder() ? inPmLayout(pm, saved, savedName, 'flat') : undefined))
+      } catch {
+        recognized = false
+      }
+    }
+    if (!recognized) throw new Error('The saved PDF path is outside its configured environment, workflow and year')
+    return pmLocation(pm, name, 'current')
+  }
+  const legacy = !!saved && roots.some((root) => matches(saved, root, name))
+  if (!pm || legacy) return legacyLocation(saved, name, legacy)
+  if (!saved) return pmLocation(pm, name, 'current')
+  const found = inPmLayout(pm, saved, name, 'current') ?? (exportWorkflowFolder() ? inPmLayout(pm, saved, name, 'flat') : undefined)
+  if (!found) throw new Error('The saved PDF path is outside its configured environment, workflow and year')
+  return found
+}
+
+/** true เมื่อไฟล์ที่บันทึกไว้อยู่ที่เดียวกับที่จะ publish จึงเขียนทับได้ ถ้าอยู่คนละที่ห้ามทับไฟล์อื่นที่บังเอิญชื่อซ้ำ */
+export const isSavedAt = (saved: string | null | undefined, directory: string, name: string): boolean => !!saved && matches(saved, directory, name)
 
 export const publicationSharePath = (saved: string | null): string | null => {
   if (!saved) return null
@@ -73,8 +126,9 @@ const requireDirectory = async (folder: string) => {
   if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Expected a real PDF directory at ' + folder)
 }
 
-export const publicationDirectory = async (saved: string | null | undefined, name: string, action: 'publish' | 'delete' = 'publish'): Promise<string> => {
-  const { directory, pm } = location(saved, name)
+// publish = ที่จะเขียนไฟล์ครั้งถัดไป, restore = เขียนไฟล์เดิมคืนที่เดิม, delete = หาไฟล์เดิมเพื่อลบ
+export const publicationDirectory = async (saved: string | null | undefined, name: string, action: 'publish' | 'delete' | 'restore' = 'publish'): Promise<string> => {
+  const { directory, pm, extraParts } = location(saved, name, action === 'publish' ? 'next' : 'saved')
   if (!pm) {
     if (process.platform === 'win32' && directory.startsWith('/')) throw new Error('Use the Linux API for this output folder')
     return directory
@@ -88,8 +142,16 @@ export const publicationDirectory = async (saved: string | null | undefined, nam
     parent = path.join(parent, part)
     await requireDirectory(parent)
   }
-  // Create only the year. A missing PM parent must never become a local output tree.
-  if (action === 'publish') {
+  // Create only the workflow folder and the year. A missing PM parent must never become a local output tree.
+  for (const part of extraParts) {
+    parent = path.join(parent, part)
+    if (action !== 'delete')
+      await mkdir(parent).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'EEXIST') throw error
+      })
+    await requireDirectory(parent)
+  }
+  if (action !== 'delete') {
     await mkdir(directory).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'EEXIST') throw error
     })

@@ -8,7 +8,8 @@ export const exportIndex = (job: JobSummary): string => {
 
 export const exportPdfFileName = (job: JobSummary): string => {
   const index = exportIndex(job)
-  const raw = `${index}_${job.EXPORT_HAWB}_${job.EXPORT_INVOICE}`
+  // UAT ข้อ 5: ชื่อไฟล์ = Index อย่างเดียว เพราะ 1 Index ผูก 1 HAWB และการค้นหาใช้ข้อมูลใน DB ไม่ใช่ชื่อไฟล์
+  const raw = index
   const clean = raw.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/[. ]+$/g, '')
   let shortened = ''
   for (const character of clean) {

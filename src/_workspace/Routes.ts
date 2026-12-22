@@ -13,6 +13,7 @@ const readOnlyDocumentTypes = (workflow: DocumentWorkflow) => {
   const router = Router()
   router.use((_req, _res, next) => withDocumentWorkflow(workflow, next))
   router.post('/document-order/get', SettingsController.documentOrder)
+  router.post('/other-descriptions/get', SettingsController.otherDescriptions)
   return router
 }
 

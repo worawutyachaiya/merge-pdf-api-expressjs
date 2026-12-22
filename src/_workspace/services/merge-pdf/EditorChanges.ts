@@ -9,6 +9,7 @@ import { detectEntryStatus04 } from './EntryStatusDetection'
 import { pageAnnotationsSchema, validatePageAnnotations } from './PageAnnotations'
 import { STAMP_COORDINATE_MIN, STAMP_COORDINATE_MAX } from './StampCoordinates'
 import { textStyleSchema } from './TextFormatting'
+import { pageLayoutFields, samePageLayout } from './PageLayout'
 
 const identifier = z
   .number()
@@ -41,6 +42,7 @@ export const editorChangesSchema = z
           CATEGORY_ID: z.number().int().min(1).max(255),
           ROTATION_DEGREES: z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]),
           DESKEW_DEGREES: z.number().min(-15).max(15).default(0),
+          ...pageLayoutFields,
           CLASSIFICATION_SOURCE: z.enum(['AUTO_TEXT', 'AUTO_OCR', 'FILENAME', 'UNKNOWN', 'USER']).nullable(),
           CLASSIFICATION_CONFIDENCE: z.number().min(0).max(1).nullable(),
           DESCRIPTION: description,
@@ -160,6 +162,7 @@ export const applyEditorChanges = async (conn: PoolConnection, jobId: number, ch
       original.CLASSIFICATION_CONFIDENCE !== page.CLASSIFICATION_CONFIDENCE ||
       original.ROTATION_DEGREES !== page.ROTATION_DEGREES ||
       original.DESKEW_DEGREES !== page.DESKEW_DEGREES ||
+      !samePageLayout(original, page) ||
       original.DESCRIPTION !== page.DESCRIPTION ||
       (page.EDITOR_ANNOTATIONS !== undefined && JSON.stringify(original.EDITOR_ANNOTATIONS ?? []) !== JSON.stringify(page.EDITOR_ANNOTATIONS))
     ) {
@@ -169,6 +172,9 @@ export const applyEditorChanges = async (conn: PoolConnection, jobId: number, ch
         CLASSIFICATION_CONFIDENCE: page.CLASSIFICATION_CONFIDENCE,
         ROTATION_DEGREES: page.ROTATION_DEGREES,
         DESKEW_DEGREES: page.DESKEW_DEGREES,
+        CONTENT_SCALE_PERCENT: page.CONTENT_SCALE_PERCENT,
+        CONTENT_OFFSET_X: page.CONTENT_OFFSET_X,
+        CONTENT_OFFSET_Y: page.CONTENT_OFFSET_Y,
         DESCRIPTION: page.DESCRIPTION,
         ...(page.EDITOR_ANNOTATIONS !== undefined ? { EDITOR_ANNOTATIONS: page.EDITOR_ANNOTATIONS } : {}),
       })

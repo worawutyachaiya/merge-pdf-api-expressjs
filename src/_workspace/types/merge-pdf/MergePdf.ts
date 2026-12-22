@@ -87,6 +87,9 @@ export interface PageSummary {
   SOURCE_PAGE_NUMBER: number
   ROTATION_DEGREES: number
   DESKEW_DEGREES: number
+  CONTENT_SCALE_PERCENT: number
+  CONTENT_OFFSET_X: number
+  CONTENT_OFFSET_Y: number
   SORT_ORDER: number
   CATEGORY_ID: number
   CLASSIFICATION_SOURCE: ClassificationSource | null

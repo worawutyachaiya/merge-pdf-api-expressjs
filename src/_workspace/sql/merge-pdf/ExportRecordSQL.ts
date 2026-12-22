@@ -56,7 +56,7 @@ export const ExportRecordSQL = {
         AND J.IS_CURRENT = 1`
     return sql
   },
-  matching: (count: number, lock = false): string => {
+  matching: (indexCount: number, lock = false, hawbCount = 0): string => {
     const sql = `SELECT
         R.MERGE_PDF_EXPORT_RECORD_ID
       , R.MERGE_PDF_JOB_ID
@@ -76,7 +76,12 @@ export const ExportRecordSQL = {
     ON
         J.MERGE_PDF_JOB_ID = R.MERGE_PDF_JOB_ID
     WHERE
-        R.HAWB IN (${Array.from({ length: count }, () => '?').join(', ')})
+        (R.INDEX_CODE IN (${Array.from({ length: indexCount }, () => '?').join(', ')})${
+          hawbCount
+            ? `
+                OR R.HAWB IN (${Array.from({ length: hawbCount }, () => '?').join(', ')})`
+            : ''
+        })
         AND R.INUSE = 1
         AND R.IS_CURRENT = 1
         AND J.WORKFLOW = 'EXPORT'

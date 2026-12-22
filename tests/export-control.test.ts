@@ -89,13 +89,65 @@ test('reads every column and continuation row without losing repeated or empty h
   assert.equal(result.rows[1].cells[6]?.formula, '1+4')
 })
 
-test('rejects a workbook without the requested sheet or identity headers', () => {
+test('rejects a workbook without any sheet that has the identity headers', () => {
   const workbook = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([['No']]), 'Other')
-  assert.throws(() => readExportRecordWorkbook(XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' })), /Export Record sheet/)
+  assert.throws(() => readExportRecordWorkbook(XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' })), /No sheet has No, HAWB and Invoice no\./)
   workbook.SheetNames[0] = 'Export Record'
   workbook.Sheets['Export Record'] = workbook.Sheets.Other
   assert.throws(() => readExportRecordWorkbook(XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' })), /column headers/)
+})
+
+const identitySheet = (hawb: string) =>
+  XLSX.utils.aoa_to_sheet([
+    ['No', 'HAWB', 'Invoice no.', 'Inv Date'],
+    [1, hawb, 'INV-1', '2026-12-01'],
+  ])
+const write = (workbook: XLSX.WorkBook) => XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }) as Buffer
+
+test('reads a sheet with any name when it is the only one with the identity headers', () => {
+  const workbook = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([['notes']]), 'Notes')
+  XLSX.utils.book_append_sheet(workbook, identitySheet('H-1'), 'ธันวาคม 2026')
+  const result = readExportRecordWorkbook(write(workbook))
+  assert.equal(result.sheetName, 'ธันวาคม 2026')
+  assert.equal(result.rows[0].cells[1]?.value, 'H-1')
+})
+
+test('a sheet named Export Record wins over other sheets with the headers', () => {
+  const workbook = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(workbook, identitySheet('FROM-OTHER'), 'Copy')
+  XLSX.utils.book_append_sheet(workbook, identitySheet('FROM-NAMED'), 'export record')
+  const result = readExportRecordWorkbook(write(workbook))
+  assert.equal(result.sheetName, 'export record')
+  assert.equal(result.rows[0].cells[1]?.value, 'FROM-NAMED')
+})
+
+test('several unnamed sheets with the headers are rejected instead of guessing', () => {
+  const workbook = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(workbook, identitySheet('A'), 'Sheet A')
+  XLSX.utils.book_append_sheet(workbook, identitySheet('B'), 'Sheet B')
+  assert.throws(() => readExportRecordWorkbook(write(workbook)), /Several sheets .*Sheet A, Sheet B/)
+})
+
+test('hidden sheets are ignored when looking for the headers', () => {
+  const workbook = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(workbook, identitySheet('HIDDEN'), 'Old data')
+  XLSX.utils.book_append_sheet(workbook, identitySheet('VISIBLE'), 'Data')
+  workbook.Workbook = { Sheets: [{ Hidden: 1 }, { Hidden: 0 }] }
+  const result = readExportRecordWorkbook(write(workbook))
+  assert.equal(result.sheetName, 'Data')
+  // ถ้ามีแต่ sheet ที่ซ่อน ถือว่าไม่เจอ
+  const onlyHidden = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(onlyHidden, identitySheet('HIDDEN'), 'Old data')
+  onlyHidden.Workbook = { Sheets: [{ Hidden: 1 }] }
+  assert.throws(() => readExportRecordWorkbook(write(onlyHidden)), /No sheet has/)
+})
+
+test('an empty workbook sheet is rejected', () => {
+  const workbook = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([]), 'Export Record')
+  assert.throws(() => readExportRecordWorkbook(write(workbook)), /empty|column headers/)
 })
 
 test('export job reads, locks, binary reads and settings stay within their workflow', () => {
@@ -135,7 +187,7 @@ test('export cannot accidentally allocate an import index or edit the imported i
   await withDocumentWorkflow('EXPORT', async () => {
     await assert.rejects(MergePdfService.create({ title: '', reference: null }), /Import Export Record/)
     await assert.rejects(MergePdfService.create({ title: '', reference: null, year: '2026', jobCode: 'I26-0001' }), /Import Export Record/)
-    await assert.rejects(MergePdfService.nextCode({  }), /reserved from Export Record/)
+    await assert.rejects(MergePdfService.nextCode({}), /reserved from Export Record/)
     await assert.rejects(MergePdfService.updateHawb({ jobId: 1, rowVersion: 1, hawb: 'changed' }), /imported Export Record identity/)
   })
 })
@@ -206,7 +258,7 @@ test('reimport does not duplicate drafts; updates revise only opted-in drafts wi
   const jobs = new Map<string, number>()
   const connection = {
     query: async (sql: string, params: unknown[]) => {
-    sql = compactSql(sql)
+      sql = compactSql(sql)
 
       if (sql.startsWith('INSERT INTO MERGE_PDF_JOB')) {
         for (let i = 0; i < params.length; i += 5) {
@@ -215,17 +267,21 @@ test('reimport does not duplicate drafts; updates revise only opted-in drafts wi
         }
         return [{ insertId: 1 }]
       }
-      if (sql.startsWith('SELECT MERGE_PDF_JOB_ID AS JOB_ID'))
-        return [[...params].reverse().map(code => ({ JOB_ID: jobs.get(code as string), JOB_CODE: code }))]
+      if (sql.startsWith('SELECT MERGE_PDF_JOB_ID AS JOB_ID')) return [[...params].reverse().map((code) => ({ JOB_ID: jobs.get(code as string), JOB_CODE: code }))]
       if (sql.startsWith('INSERT INTO MERGE_PDF_EXPORT_RECORD') && sql.includes('VALUES')) {
         for (let i = 0; i < params.length; i += 13) {
           const values = params.slice(i, i + 13)
           assert.deepEqual(values.slice(-2), ['TEST', 'TEST'])
           const jobId = values[0] as number
           saved.set((values[4] as Buffer).toString('hex'), {
-            MERGE_PDF_EXPORT_RECORD_ID: jobId, MERGE_PDF_JOB_ID: jobId,
-            INDEX_CODE: values[1] as string, HAWB: values[2] as string, INVOICE_NO: values[3] as string,
-            SOURCE_DATA: JSON.parse(values[8] as string), STATUS: 'DRAFT', INUSE: 1,
+            MERGE_PDF_EXPORT_RECORD_ID: jobId,
+            MERGE_PDF_JOB_ID: jobId,
+            INDEX_CODE: values[1] as string,
+            HAWB: values[2] as string,
+            INVOICE_NO: values[3] as string,
+            SOURCE_DATA: JSON.parse(values[8] as string),
+            STATUS: 'DRAFT',
+            INUSE: 1,
           })
         }
         return [{ affectedRows: params.length / 13 }]
@@ -237,7 +293,9 @@ test('reimport does not duplicate drafts; updates revise only opted-in drafts wi
   } as unknown as PoolConnection
   t.mock.method(MySQLExecute, 'withTransaction', async (work: (conn: PoolConnection) => unknown) => work(connection))
   t.mock.method(ExportRecordDataService, 'matching', async () => [...saved.values()])
-  t.mock.method(repo, 'insertJob', () => { throw new Error('Export imports use batched creation') })
+  t.mock.method(repo, 'insertJob', () => {
+    throw new Error('Export imports use batched creation')
+  })
   t.mock.method(repo, 'assignImportCode', () => {
     throw new Error('Import numbering must never be used')
   })
@@ -261,7 +319,7 @@ test('reimport does not duplicate drafts; updates revise only opted-in drafts wi
   assert.equal(extra.created, 0)
   assert.equal(extra.updated, 1)
   assert.equal(nextJob, 2)
-  assert.ok(revisions.some(row => row.params.includes('INV-1, INV-2, INV-3')))
+  assert.ok(revisions.some((row) => row.params.includes('INV-1, INV-2, INV-3')))
   for (const row of saved.values()) {
     row.STATUS = 'COMPLETED'
   }
@@ -281,49 +339,51 @@ test('bulk Export creation stores 965 snapshots with sparse IDs, employee audit 
     const record = { ...template, index: `E26-${String(i + 1).padStart(4, '0')}`, number: String(i + 1) }
     return { code: `reservation-${i}`, record, hash: exportIdentityHash(record) }
   })
-  const byIndex = new Map(items.map(item => [item.record.index, item]))
+  const byIndex = new Map(items.map((item) => [item.record.index, item]))
   const ids = new Map<string, number>()
   let calls = 0
   let inserted = 0
-  const conn = { query: async (sql: string, values: unknown[]) => {
-    sql = compactSql(sql)
+  const conn = {
+    query: async (sql: string, values: unknown[]) => {
+      sql = compactSql(sql)
 
-    calls++
-    if (sql.startsWith('INSERT INTO MERGE_PDF_JOB')) {
-      assert.match(sql, /WORKFLOW, CREATE_BY, UPDATE_BY/)
-      assert.match(sql, /'EXPORT'/)
-      assert.ok(values.length / 5 <= 100)
-      for (let i = 0; i < values.length; i += 5) {
-        assert.equal(values[i + 2], 25)
-        assert.deepEqual(values.slice(i + 3, i + 5), ['TEST', 'TEST'])
-        ids.set(values[i] as string, 10000 + ids.size * 7)
+      calls++
+      if (sql.startsWith('INSERT INTO MERGE_PDF_JOB')) {
+        assert.match(sql, /WORKFLOW, CREATE_BY, UPDATE_BY/)
+        assert.match(sql, /'EXPORT'/)
+        assert.ok(values.length / 5 <= 100)
+        for (let i = 0; i < values.length; i += 5) {
+          assert.equal(values[i + 2], 25)
+          assert.deepEqual(values.slice(i + 3, i + 5), ['TEST', 'TEST'])
+          ids.set(values[i] as string, 10000 + ids.size * 7)
+        }
+        return [{ insertId: 42 }]
       }
-      return [{ insertId: 42 }]
-    }
-    if (sql.startsWith('SELECT')) {
-      assert.match(sql, /WORKFLOW = 'EXPORT' AND IS_CURRENT = 1 AND INUSE = 1/)
-      return [[...values].reverse().map(code => ({ JOB_CODE: code, JOB_ID: ids.get(code as string) }))]
-    }
-    assert.match(sql, /^INSERT INTO MERGE_PDF_EXPORT_RECORD/)
-    assert.doesNotMatch(sql, /IGNORE|ON DUPLICATE/)
-    for (let i = 0; i < values.length; i += 13) {
-      const row = values.slice(i, i + 13)
-      const item = byIndex.get(row[1] as string)!
-      assert.equal(row[0], ids.get(item.code))
-      assert.equal(row[2], item.record.hawb)
-      assert.equal(row[3], item.record.invoice)
-      assert.deepEqual(row[4], item.hash)
-      assert.equal(row[5], 'record.xlsx')
-      assert.deepEqual(row[6], Buffer.alloc(32, 1))
-      assert.equal(row[7], 'Export Record')
-      assert.deepEqual(JSON.parse(row[8] as string), item.record.data)
-      assert.equal(row[9], item.record.invoiceDate)
-      assert.equal(row[10], item.record.remark)
-      assert.deepEqual(row.slice(11), ['TEST', 'TEST'])
-      inserted++
-    }
-    return [{ affectedRows: values.length / 13 }]
-  } } as unknown as PoolConnection
+      if (sql.startsWith('SELECT')) {
+        assert.match(sql, /WORKFLOW = 'EXPORT' AND IS_CURRENT = 1 AND INUSE = 1/)
+        return [[...values].reverse().map((code) => ({ JOB_CODE: code, JOB_ID: ids.get(code as string) }))]
+      }
+      assert.match(sql, /^INSERT INTO MERGE_PDF_EXPORT_RECORD/)
+      assert.doesNotMatch(sql, /IGNORE|ON DUPLICATE/)
+      for (let i = 0; i < values.length; i += 13) {
+        const row = values.slice(i, i + 13)
+        const item = byIndex.get(row[1] as string)!
+        assert.equal(row[0], ids.get(item.code))
+        assert.equal(row[2], item.record.hawb)
+        assert.equal(row[3], item.record.invoice)
+        assert.deepEqual(row[4], item.hash)
+        assert.equal(row[5], 'record.xlsx')
+        assert.deepEqual(row[6], Buffer.alloc(32, 1))
+        assert.equal(row[7], 'Export Record')
+        assert.deepEqual(JSON.parse(row[8] as string), item.record.data)
+        assert.equal(row[9], item.record.invoiceDate)
+        assert.equal(row[10], item.record.remark)
+        assert.deepEqual(row.slice(11), ['TEST', 'TEST'])
+        inserted++
+      }
+      return [{ affectedRows: values.length / 13 }]
+    },
+  } as unknown as PoolConnection
   await ExportRecordDataService.insertReservations(conn, items, { fileName: 'record.xlsx', sourceHash: Buffer.alloc(32, 1), actor: 'TEST' })
   assert.equal(inserted, 965)
   assert.ok(calls <= 30, `Expected at most 30 SQL calls, got ${calls}`)
@@ -331,57 +391,87 @@ test('bulk Export creation stores 965 snapshots with sparse IDs, employee audit 
 
 test('bulk Export creation limits large payload batches and stops when a parent ID cannot be resolved', async () => {
   const template = reserveExportRecord(readExportRecordWorkbook(reservationSource())).reservations[0]
-  const data = { ...template.data, rows: Array.from({ length: 150 }, (_, i) => ({
-    ...template.data.rows[0], rowNumber: i + 2,
-    cells: template.data.rows[0].cells.map((cell, column) => column === 5 ? { type: 's', value: 'x'.repeat(2000), text: 'x'.repeat(2000) } : cell),
-  })) }
-  const items = [1, 2].map(i => ({ code: `large-${i}`, record: { ...template, data, index: `E26-000${i}` }, hash: Buffer.alloc(32, i) }))
+  const data = {
+    ...template.data,
+    rows: Array.from({ length: 150 }, (_, i) => ({
+      ...template.data.rows[0],
+      rowNumber: i + 2,
+      cells: template.data.rows[0].cells.map((cell, column) => (column === 5 ? { type: 's', value: 'x'.repeat(2000), text: 'x'.repeat(2000) } : cell)),
+    })),
+  }
+  const items = [1, 2].map((i) => ({ code: `large-${i}`, record: { ...template, data, index: `E26-000${i}` }, hash: Buffer.alloc(32, i) }))
   let insertBatches = 0
   let storedBatches = 0
-  const conn = { query: async (sql: string, values: unknown[]) => {
-    sql = compactSql(sql)
+  const conn = {
+    query: async (sql: string, values: unknown[]) => {
+      sql = compactSql(sql)
 
-    if (sql.startsWith('INSERT INTO MERGE_PDF_JOB')) { insertBatches++; assert.equal(values.length, 5); return [{}] }
-    if (sql.startsWith('SELECT')) return [values.map(code => ({ JOB_CODE: code, JOB_ID: code === 'large-1' ? 10 : 20 }))]
-    storedBatches++
-    return [{}]
-  } } as unknown as PoolConnection
+      if (sql.startsWith('INSERT INTO MERGE_PDF_JOB')) {
+        insertBatches++
+        assert.equal(values.length, 5)
+        return [{}]
+      }
+      if (sql.startsWith('SELECT')) return [values.map((code) => ({ JOB_CODE: code, JOB_ID: code === 'large-1' ? 10 : 20 }))]
+      storedBatches++
+      return [{}]
+    },
+  } as unknown as PoolConnection
   const source = { fileName: 'record.xlsx', sourceHash: Buffer.alloc(32), actor: 'TEST' }
   await ExportRecordDataService.insertReservations(conn, items, source)
   assert.equal(insertBatches, 2)
   assert.equal(storedBatches, 2)
   let writes = 0
-  const unresolved = { query: async (sql: string) => {
-    sql = compactSql(sql)
+  const unresolved = {
+    query: async (sql: string) => {
+      sql = compactSql(sql)
 
-    if (sql.startsWith('INSERT')) { writes++; return [{}] }
-    return [[]]
-  } } as unknown as PoolConnection
+      if (sql.startsWith('INSERT')) {
+        writes++
+        return [{}]
+      }
+      return [[]]
+    },
+  } as unknown as PoolConnection
   await assert.rejects(ExportRecordDataService.insertReservations(unresolved, items.slice(0, 1), source), /resolve a newly reserved/)
   assert.equal(writes, 1)
 })
 
 test('annual indexes retain No across months, restart by invoice year and require Inv Date rather than Ship Date', () => {
   const book = XLSX.utils.book_new()
-  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([
-    ['No', 'HAWB', 'Invoice no.', 'Inv Date', 'Ship Date'],
-    [1, 'HAWB-1', 'INV-1', '2026-01-01', '2027-01-01'],
-    [1, 'HAWB-1', 'INV-1', '2026-01-01', '2027-02-01'],
-    [1, 'HAWB-2027', 'INV-1', '2027-01-01', '2027-02-01'],
-    [879, 'HAWB-2', 'INV-2', '2026-02-30', '2026-03-01'],
-    [880, 'HAWB-3', 'INV-3', null, '2026-03-01'],
-  ]), 'Export Record')
+  XLSX.utils.book_append_sheet(
+    book,
+    XLSX.utils.aoa_to_sheet([
+      ['No', 'HAWB', 'Invoice no.', 'Inv Date', 'Ship Date'],
+      [1, 'HAWB-1', 'INV-1', '2026-01-01', '2027-01-01'],
+      [1, 'HAWB-1', 'INV-1', '2026-01-01', '2027-02-01'],
+      [1, 'HAWB-2027', 'INV-1', '2027-01-01', '2027-02-01'],
+      [879, 'HAWB-2', 'INV-2', '2026-02-30', '2026-03-01'],
+      [880, 'HAWB-3', 'INV-3', null, '2026-03-01'],
+    ]),
+    'Export Record'
+  )
   const source = readExportRecordWorkbook(XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }))
   const result = reserveExportRecord(source)
-  assert.deepEqual(result.reservations.map(row => [row.index, row.data.rows.length]), [['E26-0001', 2], ['E27-0001', 1]])
-  assert.deepEqual(result.issues.map(issue => issue.rowNumber), [5, 6])
-  assert.ok(result.issues.every(issue => issue.message.includes('Inv Date')))
+  assert.deepEqual(
+    result.reservations.map((row) => [row.index, row.data.rows.length]),
+    [
+      ['E26-0001', 2],
+      ['E27-0001', 1],
+    ]
+  )
+  assert.deepEqual(
+    result.issues.map((issue) => issue.rowNumber),
+    [5, 6]
+  )
+  assert.ok(result.issues.every((issue) => issue.message.includes('Inv Date')))
   for (const code of ['E26-0001', 'E26-0879', 'E26-10000', 'E26-011', 'E26-12879']) assert.equal(isExportIndex(code), true)
   for (const code of ['I26-0001', 'E26-001', '../E26-0001', 'E26-ABC']) assert.equal(isExportIndex(code), false)
 })
 
 test('missing or different invoice dates block the whole import before any writes, including differences within the same month and year', async (t) => {
-  const transaction = t.mock.method(MySQLExecute, 'withTransaction', () => { throw new Error('Invalid dates must not start a write transaction') })
+  const transaction = t.mock.method(MySQLExecute, 'withTransaction', () => {
+    throw new Error('Invalid dates must not start a write transaction')
+  })
   t.mock.method(ExportRecordDataService, 'matching', async () => [])
   for (const value of [null, '2026-12-02', '2026-11-01', '2027-12-01']) {
     const source = readExportRecordWorkbook(reservationSource())
@@ -395,11 +485,17 @@ test('missing or different invoice dates block the whole import before any write
     assert.equal(result.issues[0].number, '879')
     assert.equal(result.issues[0].hawb, 'HAWB-1')
     assert.equal(result.issues[0].summary, value === null ? 'Missing Inv Date' : 'Inv Date differs')
-    assert.deepEqual(result.issues[0].details?.map(detail => detail.label), value === null ? ['INV-2'] : ['2026-12-01', value])
+    assert.deepEqual(
+      result.issues[0].details?.map((detail) => detail.label),
+      value === null ? ['INV-2'] : ['2026-12-01', value]
+    )
     const bytes = reservationSource(1, false, false, value)
     const preview = await exportWork(() => ExportRecordImportService.preview({ fileName: 'record.xlsx', bytes }))
     assert.equal(preview.issues.length, 1)
-    await assert.rejects(exportWork(() => ExportRecordImportService.import({ fileName: 'record.xlsx', bytes })), /Inv Date/)
+    await assert.rejects(
+      exportWork(() => ExportRecordImportService.import({ fileName: 'record.xlsx', bytes })),
+      /Inv Date/
+    )
   }
   assert.equal(transaction.mock.callCount(), 0)
   const source = readExportRecordWorkbook(reservationSource())
@@ -420,42 +516,66 @@ test('missing or different invoice dates block the whole import before any write
 test('document sets retain invoice lists longer than 255 characters and return every invoice in action view', async (t) => {
   const book = XLSX.utils.book_new()
   const invoiceNumbers = Array.from({ length: 18 }, (_, i) => `INVOICE-2026-NUMBER-${String(i + 1).padStart(3, '0')}`)
-  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([
-    ['No', 'HAWB', 'Invoice no.', 'Inv Date', 'Custom detail'],
-    ...invoiceNumbers.map((invoice, i) => [i ? null : 1, i ? null : 'HAWB-1', invoice, '2026-12-01', `Cargo ${i}`]),
-  ]), 'Export Record')
+  XLSX.utils.book_append_sheet(
+    book,
+    XLSX.utils.aoa_to_sheet([
+      ['No', 'HAWB', 'Invoice no.', 'Inv Date', 'Custom detail'],
+      ...invoiceNumbers.map((invoice, i) => [i ? null : 1, i ? null : 'HAWB-1', invoice, '2026-12-01', `Cargo ${i}`]),
+    ]),
+    'Export Record'
+  )
   const parsed = reserveExportRecord(readExportRecordWorkbook(XLSX.write(book, { type: 'buffer', bookType: 'xlsx' })))
   assert.deepEqual(parsed.issues, [])
   assert.equal(parsed.reservations.length, 1)
   const record = parsed.reservations[0]
   assert.ok(record.invoice.length > 255)
-  t.mock.method(MySQLExecute, 'queryParams', async () => [{
-    INDEX_CODE: record.index, HAWB: record.hawb, INVOICE_NO: record.invoice, SOURCE_DATA: JSON.stringify(record.data),
-  }])
+  t.mock.method(MySQLExecute, 'queryParams', async () => [
+    {
+      INDEX_CODE: record.index,
+      HAWB: record.hawb,
+      INVOICE_NO: record.invoice,
+      SOURCE_DATA: JSON.stringify(record.data),
+    },
+  ])
   const detail = await exportWork(() => ExportRecordDataService.byJob(1))
-  assert.deepEqual(detail?.INVOICES.map(invoice => invoice.number), invoiceNumbers)
+  assert.deepEqual(
+    detail?.INVOICES.map((invoice) => invoice.number),
+    invoiceNumbers
+  )
   assert.equal(detail?.SOURCE_DATA.rows.length, 18)
   assert.equal(detail?.SOURCE_DATA.rows[17].cells[4]?.value, 'Cargo 17')
 })
 
 test('preview flags duplicates and reimport preserves legacy indexes, including cancelled and completed reservations', async (t) => {
   const records: ExistingExportRecord[] = reserveExportRecord(readExportRecordWorkbook(reservationSource())).reservations.map((record, i) => ({
-    MERGE_PDF_EXPORT_RECORD_ID: i + 1, MERGE_PDF_JOB_ID: i + 1,
+    MERGE_PDF_EXPORT_RECORD_ID: i + 1,
+    MERGE_PDF_JOB_ID: i + 1,
     INDEX_CODE: i === 0 ? 'E27-01879' : record.index,
-    HAWB: record.hawb.toLowerCase(), INVOICE_NO: record.invoice.toLowerCase(),
-    SOURCE_DATA: JSON.stringify(record.data), STATUS: i === 1 ? 'COMPLETED' : 'DRAFT', INUSE: 1,
+    HAWB: record.hawb.toLowerCase(),
+    INVOICE_NO: record.invoice.toLowerCase(),
+    SOURCE_DATA: JSON.stringify(record.data),
+    STATUS: i === 1 ? 'COMPLETED' : 'DRAFT',
+    INUSE: 1,
   }))
   t.mock.method(ExportRecordDataService, 'matching', async () => records)
   t.mock.method(MySQLExecute, 'withTransaction', async (work: (conn: PoolConnection) => unknown) => work({} as PoolConnection))
-  t.mock.method(repo, 'insertJob', () => { throw new Error('Duplicate must not create a job') })
-  t.mock.method(repo, 'bumpJob', () => { throw new Error('Unchanged duplicate must not create a revision') })
+  t.mock.method(repo, 'insertJob', () => {
+    throw new Error('Duplicate must not create a job')
+  })
+  t.mock.method(repo, 'bumpJob', () => {
+    throw new Error('Unchanged duplicate must not create a revision')
+  })
 
   const preview = await exportWork(() => ExportRecordImportService.preview({ fileName: 'record.xlsx', bytes: reservationSource() }))
   assert.equal(preview.duplicateCount, 2)
   assert.equal(preview.newCount, 0)
-  assert.deepEqual(preview.drafts.map(draft => [draft.index, draft.duplicate, draft.existingStatus]), [
-    ['E27-01879', true, 'DRAFT'], ['E26-0880', true, 'COMPLETED'],
-  ])
+  assert.deepEqual(
+    preview.drafts.map((draft) => [draft.index, draft.duplicate, draft.existingStatus]),
+    [
+      ['E27-01879', true, 'DRAFT'],
+      ['E26-0880', true, 'COMPLETED'],
+    ]
+  )
   const imported = await exportWork(() => ExportRecordImportService.import({ fileName: 'record.xlsx', bytes: reservationSource(), updateExistingDrafts: true }))
   assert.deepEqual(imported, { created: 0, updated: 0, unchanged: 1, existing: 0, completed: 1, cancelled: 0 })
   assert.equal(records[0].INDEX_CODE, 'E27-01879')
@@ -466,19 +586,33 @@ test('preview flags duplicates and reimport preserves legacy indexes, including 
 
 test('ambiguous old reservations block preview and import instead of choosing or renumbering a job', async (t) => {
   const record = reserveExportRecord(readExportRecordWorkbook(reservationSource())).reservations[0]
-  t.mock.method(ExportRecordDataService, 'matching', async () => [1, 2].map(id => ({
-    MERGE_PDF_EXPORT_RECORD_ID: id, MERGE_PDF_JOB_ID: id, INDEX_CODE: `E26-0${id}879`,
-    HAWB: record.hawb, INVOICE_NO: record.invoice, SOURCE_DATA: record.data, STATUS: 'DRAFT', INUSE: 1,
-  })))
+  t.mock.method(ExportRecordDataService, 'matching', async () =>
+    [1, 2].map((id) => ({
+      MERGE_PDF_EXPORT_RECORD_ID: id,
+      MERGE_PDF_JOB_ID: id,
+      INDEX_CODE: `E26-0${id}879`,
+      HAWB: record.hawb,
+      INVOICE_NO: record.invoice,
+      SOURCE_DATA: record.data,
+      STATUS: 'DRAFT',
+      INUSE: 1,
+    }))
+  )
   t.mock.method(MySQLExecute, 'withTransaction', async (work: (conn: PoolConnection) => unknown) => work({} as PoolConnection))
-  t.mock.method(repo, 'insertJob', () => { throw new Error('Ambiguous reservation must not create a job') })
+  t.mock.method(repo, 'insertJob', () => {
+    throw new Error('Ambiguous reservation must not create a job')
+  })
   const preview = await exportWork(() => ExportRecordImportService.preview({ fileName: 'record.xlsx', bytes: reservationSource() }))
   assert.match(preview.issues[0].message, /Multiple existing reservations/)
-  await assert.rejects(exportWork(() => ExportRecordImportService.import({ fileName: 'record.xlsx', bytes: reservationSource() })), /Multiple existing reservations/)
+  await assert.rejects(
+    exportWork(() => ExportRecordImportService.import({ fileName: 'record.xlsx', bytes: reservationSource() })),
+    /Multiple existing reservations/
+  )
 })
 
 test('duplicate lookup scopes current Export revisions and includes cancelled jobs using bound identity parameters', async (t) => {
-  const expected = ["HAWB'1"]
+  // ค้นจาก Index ก่อน แล้วตามด้วย HAWB (ใช้กับ Index รายเดือนแบบเก่า)
+  const expected = ['E26-0001', "HAWB'1"]
   const verify = (sql: string, params: unknown[]) => {
     sql = compactSql(sql)
 
@@ -495,14 +629,19 @@ test('duplicate lookup scopes current Export revisions and includes cancelled jo
     assert.doesNotMatch(sql, /FOR UPDATE/)
     return []
   })
-  const conn = { query: async (sql: string, params: unknown[]) => {
-    sql = compactSql(sql)
+  const conn = {
+    query: async (sql: string, params: unknown[]) => {
+      sql = compactSql(sql)
 
-    verify(sql, params)
-    assert.match(sql, /FOR UPDATE$/)
-    return [[], []]
-  } } as unknown as PoolConnection
-  const identities = [{ hawb: "hawb'1", invoice: 'inv-1' }, { hawb: "HAWB'1", invoice: 'INV-1' }]
+      verify(sql, params)
+      assert.match(sql, /FOR UPDATE$/)
+      return [[], []]
+    },
+  } as unknown as PoolConnection
+  const identities = [
+    { index: 'E26-0001', hawb: "hawb'1" },
+    { index: 'E26-0001', hawb: "HAWB'1" },
+  ]
   assert.deepEqual(await ExportRecordDataService.matching(identities), [])
   assert.deepEqual(await ExportRecordDataService.matching(identities, conn), [])
 })
@@ -550,12 +689,12 @@ test('multipart Export Record endpoints retain workflow and require an employee 
   assert.equal(wrongWorkflow.status, 404)
 })
 
-test('export file names represent the whole invoice set and sanitize unsafe names without losing stable identity', () => {
+test('UAT: export file names are the index only, whatever the HAWB and invoices are', () => {
   const job = { JOB_ID: 99, EXPORT_INDEX: 'E26-12879', EXPORT_HAWB: 'HAWB-1', EXPORT_INVOICE: 'INV-1' } as JobSummary
-  assert.equal(exportPdfFileName(job), 'E26-12879_HAWB-1_INV-1.pdf')
-  assert.equal(exportPdfFileName({ ...job, EXPORT_INVOICE: 'INV-2' }), 'E26-12879_HAWB-1_INV-2.pdf')
-  assert.equal(exportPdfFileName({ ...job, EXPORT_INVOICE: 'INV-1, INV-2' }), 'E26-12879_HAWB-1_INV-1, INV-2.pdf')
-  assert.equal(exportPdfFileName({ ...job, EXPORT_INVOICE: 'INV/1' }), 'E26-12879_HAWB-1_INV_1__99.pdf')
+  assert.equal(exportPdfFileName(job), 'E26-12879.pdf')
+  for (const invoice of ['INV-2', 'INV-1, INV-2', 'INV/1']) assert.equal(exportPdfFileName({ ...job, EXPORT_INVOICE: invoice }), 'E26-12879.pdf')
+  assert.equal(exportPdfFileName({ ...job, EXPORT_INDEX: 'E26-0993', EXPORT_HAWB: '8601 0205 1530' }), 'E26-0993.pdf')
+  assert.throws(() => exportPdfFileName({ ...job, EXPORT_INDEX: 'E26-0001/..' }), /reservation/)
   assert.throws(() => exportPdfFileName({ ...job, EXPORT_INDEX: null }), /reservation/)
   assert.match(EmailSettingsSQL.enqueuePublishedPublication(), /J\.WORKFLOW = 'COMBINATION'/)
   assert.match(EmailSettingsSQL.queuedItemCount(), /J\.WORKFLOW = 'COMBINATION'/)
@@ -693,7 +832,7 @@ test('reserved export drafts complete, revise, cancel and restore a real shared 
   })
   const completed = await exportWork(() => MergePdfService.complete({ jobId: 1, rowVersion: 1, fields: { title: 'ignored', reference: 'ignored' } }))
   assert.equal(completed.job.STATUS, 'COMPLETED')
-  const destination = path.join(directory, 'E26-0879_HAWB-1_INV-1, INV-2.pdf')
+  const destination = path.join(directory, 'E26-0879.pdf')
   const output = await readFile(destination)
   assert.equal((await PDFDocument.load(output)).getPageCount(), 3)
   const task = await loadPdfJs(output)
@@ -707,13 +846,17 @@ test('reserved export drafts complete, revise, cancel and restore a real shared 
     await task.destroy()
   }
   await exportWork(() =>
-    MergePdfService.completeEditor({ jobId: 1, rowVersion: job.ROW_VERSION, changes: {
-      pages,
-      documents: documents.map((doc) => ({ ...doc, ENTRY_STATUS_CODE: '04' as const, ENTRY_STATUS_SOURCE: 'USER' as const })),
-      uploads: [],
-    } })
+    MergePdfService.completeEditor({
+      jobId: 1,
+      rowVersion: job.ROW_VERSION,
+      changes: {
+        pages,
+        documents: documents.map((doc) => ({ ...doc, ENTRY_STATUS_CODE: '04' as const, ENTRY_STATUS_SOURCE: 'USER' as const })),
+        uploads: [],
+      },
+    })
   )
-  assert.equal(publications[0].OUTPUT_FILE_NAME, 'E26-0879_HAWB-1_INV-1, INV-2.pdf')
+  assert.equal(publications[0].OUTPUT_FILE_NAME, 'E26-0879.pdf')
   assert.equal(publications[0].PUBLICATION_VERSION, 2)
   t.mock.method(repo, 'getDeletionPublications', async () => publications)
   t.mock.method(repo, 'softDeleteJob', async () => {
@@ -729,4 +872,28 @@ test('reserved export drafts complete, revise, cancel and restore a real shared 
   const restored = await exportWork(() => MergePdfService.restoreJob({ jobId: 1, rowVersion: job.ROW_VERSION }))
   assert.equal(restored.job.INUSE, 1)
   assert.deepEqual(await readFile(destination), publications[0].OUTPUT_PDF_BYTES)
+})
+
+test('the Export Record template is an empty Export Record sheet the importer accepts', async () => {
+  const { exportRecordTemplateWorkbook, EXPORT_RECORD_TEMPLATE_HEADERS } = await import('../src/_workspace/services/merge-pdf/ExportRecordTemplate')
+  const bytes = await exportRecordTemplateWorkbook()
+  const book = XLSX.read(bytes, { type: 'buffer' })
+  assert.deepEqual(book.SheetNames, ['Export Record'])
+  const rows = XLSX.utils.sheet_to_json<string[]>(book.Sheets['Export Record'], { header: 1, blankrows: false })
+  assert.equal(rows.length, 1, 'only the header row, no sample data')
+  assert.deepEqual(rows[0], [...EXPORT_RECORD_TEMPLATE_HEADERS])
+  assert.equal(EXPORT_RECORD_TEMPLATE_HEADERS.length, 46)
+  // importer หา header เจอ และไม่มีแถวข้อมูล
+  const parsed = readExportRecordWorkbook(bytes)
+  assert.equal(parsed.sheetName, 'Export Record')
+  assert.equal(parsed.rows.length, 0)
+  assert.deepEqual(parsed.identityColumns, { index: 1, hawb: 2, invoice: 7 })
+  // user กรอกข้อมูลตาม template แล้ว import ได้
+  const filled = XLSX.read(bytes, { type: 'buffer' })
+  const row = EXPORT_RECORD_TEMPLATE_HEADERS.map((header) => ({ No: 5, HAWB: '0012345', 'Invoice no.': 'INV-1', 'Inv Date': '2026-12-01' })[header as 'No'] ?? null)
+  XLSX.utils.sheet_add_aoa(filled.Sheets['Export Record'], [row], { origin: 'A2' })
+  const { reservations, issues } = reserveExportRecord(readExportRecordWorkbook(XLSX.write(filled, { type: 'buffer', bookType: 'xlsx' }) as Buffer))
+  assert.deepEqual(issues, [])
+  assert.equal(reservations[0].index, 'E26-0005')
+  assert.equal(reservations[0].hawb, '0012345')
 })

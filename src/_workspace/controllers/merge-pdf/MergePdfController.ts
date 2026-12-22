@@ -7,6 +7,7 @@ import { z } from 'zod'
 import type { MergePdfListInput } from '@src/_workspace/types/merge-pdf/MergePdfInput'
 import { MergePdfError } from '@src/_workspace/services/merge-pdf/MergePdfService'
 import { editorChangesSchema } from '@src/_workspace/services/merge-pdf/EditorChanges'
+import { pageLayoutSchema } from '@src/_workspace/services/merge-pdf/PageLayout'
 import { AuditActorError, withAuditActor } from '@src/_workspace/services/merge-pdf/AuditActor'
 import { ExportRecordImportError } from '@src/_workspace/services/merge-pdf/ExportRecordImportService'
 import {
@@ -111,7 +112,7 @@ const safe =
           error instanceof MergePdfError || error instanceof AuditActorError || error instanceof ExportRecordImportError || error instanceof z.ZodError
             ? error.message
             : 'Merge PDF operation failed',
-        ResultOnDb: [],
+        ResultOnDb: error instanceof MergePdfError ? error.issues : [],
         MethodOnDb: method,
         TotalCountOnDb: 0,
       })
@@ -189,6 +190,11 @@ export const MergePdfController = {
     const updateExistingDrafts = z.enum(['true', 'false']).default('false').parse(req.body.updateExistingDrafts) === 'true'
     respond(res, await ExportRecordModel.import({ fileName: req.file.originalname, bytes: req.file.buffer, updateExistingDrafts }), 'Import Export Record')
   }),
+  exportRecordTemplate: safe('Download Export Record template', async (_req, res) => {
+    const file = await ExportRecordModel.template()
+    res.type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').setHeader('Content-Disposition', 'attachment; filename="Export_Record_Template.xlsx"')
+    res.send(file)
+  }),
   systemIndexFonts: safe('List system index fonts', async (_req, res) => {
     respond(res, await MergePdfModel.systemIndexFonts(), 'List system index fonts')
   }),
@@ -234,6 +240,7 @@ export const MergePdfController = {
           .pipe(z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]))
           .parse(req.body.rotation),
         deskew: z.coerce.number().min(-15).max(15).default(0).parse(req.body.deskew),
+        layout: req.body.layout === undefined ? undefined : pageLayoutSchema.parse(JSON.parse(String(req.body.layout))),
       })
       res.type('pdf').send(bytes)
     } catch {
@@ -405,6 +412,13 @@ export const MergePdfController = {
       201
     )
   }),
+  bulkUploadExportDocuments: safe('Upload Export PDFs by index', async (req, res) => {
+    const files = ((req.files ?? []) as Express.Multer.File[]).map((file) => {
+      const repaired = Buffer.from(file.originalname, 'latin1').toString('utf8')
+      return { fileName: repaired.includes('\uFFFD') ? file.originalname : repaired, bytes: file.buffer }
+    })
+    respond(res, await MergePdfModel.bulkUploadExportDocuments({ files }), 'Upload Export PDFs by index', 201)
+  }),
   uploadCombinedDocument: safe('Upload combined Merge PDF document', async (req, res) => {
     if (!req.file || req.file.buffer.length === 0) throw new MergePdfError('Select a file', 400)
     const fields = combinedUploadFields.parse(req.body)
@@ -487,6 +501,7 @@ export const MergePdfController = {
       pageId: id.parse(req.params.pageId),
       rotation: previewRotation.parse(req.body?.rotation),
       deskew: z.number().min(-15).max(15).optional().parse(req.body?.deskew),
+      layout: pageLayoutSchema.optional().parse(req.body?.layout),
     })
     if (!bytes) throw new MergePdfError('Page not found', 404)
     res.type('pdf').setHeader('Content-Disposition', 'inline; filename="page.pdf"')

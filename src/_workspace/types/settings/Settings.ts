@@ -11,3 +11,9 @@ export interface DocumentOrderRow extends RowDataPacket {
 }
 
 export type DocumentOrderItem = { categoryId: number; revisionNo: number; name?: string; enabled?: boolean } | { categoryId: null; name: string; enabled: true }
+
+export interface OtherDescriptionRow extends RowDataPacket {
+  DESCRIPTION_ID: number
+  DESCRIPTION_NAME: string
+  SORT_ORDER: number
+}
